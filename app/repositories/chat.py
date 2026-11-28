@@ -98,6 +98,14 @@ class SqlChatRepository:
 
     # --- сообщения ---
 
+    async def add_system_message(self, chat_id: int, text: str) -> MessageView:
+        message_id = await self._session.scalar(
+            insert(Message).values(chat_id=chat_id, text=text).returning(Message.id)
+        )
+        message = await self._one_message(Message.id == message_id)
+        assert message is not None
+        return message
+
     async def lock_chat(self, chat_id: int) -> None:
         await self._session.execute(select(Chat.id).where(Chat.id == chat_id).with_for_update())
 
@@ -193,6 +201,7 @@ class SqlChatRepository:
             .where(
                 Message.chat_id == Chat.id,
                 Message.id > func.coalesce(me.last_read_message_id, 0),
+                Message.sender_id.is_not(None),
                 Message.sender_id != user_id,
             )
             .scalar_subquery()
@@ -244,14 +253,16 @@ def _messages() -> Select[*tuple[Any, ...]]:
         Message.text,
         Message.created_at,
         Message.client_msg_id,
-    ).join(User, User.id == Message.sender_id)
+    ).outerjoin(User, User.id == Message.sender_id)
 
 
 def _to_message(row: Any) -> MessageView:
     return MessageView(
         id=row.id,
         chat_id=row.chat_id,
-        sender=UserBriefView(id=row.sender_id, name=row.sender_name),
+        sender=UserBriefView(id=row.sender_id, name=row.sender_name)
+        if row.sender_id is not None
+        else None,
         text=row.text,
         created_at=row.created_at,
         client_msg_id=row.client_msg_id,
@@ -264,7 +275,9 @@ def _to_summary(row: Any) -> ChatSummaryView:
         last_message = MessageView(
             id=row.msg_id,
             chat_id=row.msg_chat_id,
-            sender=UserBriefView(id=row.msg_sender_id, name=row.msg_sender_name),
+            sender=UserBriefView(id=row.msg_sender_id, name=row.msg_sender_name)
+            if row.msg_sender_id is not None
+            else None,
             text=row.msg_text,
             created_at=row.msg_created_at,
             client_msg_id=row.msg_client_msg_id,

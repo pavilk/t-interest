@@ -91,7 +91,7 @@ class UserBriefView:
 class MessageView:
     id: int
     chat_id: int
-    sender: UserBriefView
+    sender: UserBriefView | None
     text: str
     created_at: datetime
     client_msg_id: UUID | None
@@ -142,6 +142,8 @@ class ChatRepository(Protocol):
     async def remove_member(self, chat_id: int, user_id: int) -> bool: ...
 
     # сообщения
+    async def add_system_message(self, chat_id: int, text: str) -> MessageView: ...
+
     async def lock_chat(self, chat_id: int) -> None:
         """Блокирует чат до конца транзакции: сообщения одного чата коммитятся в порядке id."""
         ...
