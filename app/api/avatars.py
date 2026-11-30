@@ -1,7 +1,8 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Path, UploadFile, status
+from fastapi import APIRouter, File, Path, UploadFile, status
 from fastapi.responses import Response
+from pydantic import WithJsonSchema
 from starlette.concurrency import run_in_threadpool
 
 from app.core.deps import AvatarServiceDep, CurrentUser
@@ -18,7 +19,9 @@ PositiveId = Annotated[int, Path(ge=1, le=2_147_483_647)]
     "/me/avatars", status_code=status.HTTP_201_CREATED, responses=error_responses(409, 413)
 )
 async def upload_avatar(
-    file: UploadFile, user: CurrentUser, service: AvatarServiceDep
+    file: Annotated[UploadFile, File(), WithJsonSchema({"type": "string", "format": "binary"})],
+    user: CurrentUser,
+    service: AvatarServiceDep,
 ) -> AvatarOut:
     """Загрузить JPEG/PNG/WebP до 5 МиБ и сделать текущим. Максимум 20 фото."""
     try:

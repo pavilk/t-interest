@@ -165,3 +165,12 @@ async def test_damaged_png_returns_422_and_preserves_current_avatar(client):
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_avatar"
     assert (await client.get("/api/v1/me/avatar", headers=headers)).json() == current
+
+
+async def test_swagger_describes_avatar_as_binary_file(client):
+    schema = (await client.get("/openapi.json")).json()
+    request = schema["paths"]["/api/v1/me/avatars"]["post"]["requestBody"]
+    ref = request["content"]["multipart/form-data"]["schema"]["$ref"].rsplit("/", 1)[-1]
+    file_schema = schema["components"]["schemas"][ref]["properties"]["file"]
+    assert file_schema["type"] == "string"
+    assert file_schema.get("format") == "binary"
