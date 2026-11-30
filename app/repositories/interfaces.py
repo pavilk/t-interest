@@ -16,7 +16,17 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from app.models import AnswerOption, ChatType, Interest, Match, Office, Question, User, UserAnswer
+from app.models import (
+    AnswerOption,
+    Avatar,
+    ChatType,
+    Interest,
+    Match,
+    Office,
+    Question,
+    User,
+    UserAnswer,
+)
 
 
 class UserRepository(Protocol):
@@ -176,3 +186,12 @@ class ChatRepository(Protocol):
 
 # TODO: GroupRepository —
 # по образцу выше. Методы выводи из контрактов в .claude/plans/backend-architecture/ARCHITECTURE.md.
+
+
+class AvatarRepository(Protocol):
+    async def list_for_user(self, user_id: int) -> Sequence[Avatar]: ...
+    async def current_for_users(self, user_ids: Sequence[int]) -> Sequence[Avatar]: ...
+    async def get_image(self, avatar_id: int) -> bytes | None: ...
+    async def add(self, user_id: int, image: bytes) -> Avatar: ...
+    async def select(self, user_id: int, avatar_id: int | None) -> None: ...
+    async def delete(self, user_id: int, avatar_id: int) -> bool: ...

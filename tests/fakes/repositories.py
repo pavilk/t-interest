@@ -398,3 +398,49 @@ class FakeRateLimiter:
         self.calls.append(user_id)
         if self.deny:
             raise RateLimitedError("rate_limited", "Слишком много сообщений, подожди немного")
+
+
+class FakeAvatarRepository:
+    def __init__(self):
+        self.items = {}
+        self.next_id = 1
+
+    async def list_for_user(self, user_id):
+        return sorted(
+            (a for a in self.items.values() if a.user_id == user_id),
+            key=lambda a: (a.created_at, a.id),
+            reverse=True,
+        )
+
+    async def current_for_users(self, user_ids):
+        return [a for a in self.items.values() if a.user_id in user_ids and a.is_current]
+
+    async def get_image(self, avatar_id):
+        avatar = self.items.get(avatar_id)
+        return avatar.image if avatar else None
+
+    async def add(self, user_id, image):
+        from app.models import Avatar
+
+        avatar = Avatar(
+            id=self.next_id,
+            user_id=user_id,
+            image=image,
+            is_current=False,
+            created_at=datetime.now(UTC),
+        )
+        self.items[avatar.id] = avatar
+        self.next_id += 1
+        return avatar
+
+    async def select(self, user_id, avatar_id):
+        for avatar in self.items.values():
+            if avatar.user_id == user_id:
+                avatar.is_current = avatar.id == avatar_id
+
+    async def delete(self, user_id, avatar_id):
+        avatar = self.items.get(avatar_id)
+        if avatar is None or avatar.user_id != user_id:
+            return False
+        del self.items[avatar_id]
+        return True

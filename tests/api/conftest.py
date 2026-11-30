@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings, get_settings
 from app.core.deps import (
+    get_avatar_repository,
     get_chat_events,
     get_chat_repository,
     get_interest_repository,
@@ -22,6 +23,7 @@ from app.core.deps import (
 from app.main import create_app
 from app.models import Office
 from tests.fakes.repositories import (
+    FakeAvatarRepository,
     FakeChatEventSink,
     FakeChatRepository,
     FakeInterestRepository,
@@ -79,6 +81,8 @@ async def client(
     matches: FakeMatchRepository,
 ) -> AsyncIterator[AsyncClient]:
     app = create_app()
+    avatars = FakeAvatarRepository()
+    app.dependency_overrides[get_avatar_repository] = lambda: avatars
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_office_repository] = lambda: offices
     app.dependency_overrides[get_chat_repository] = lambda: chats

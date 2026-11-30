@@ -315,4 +315,5 @@ async def test_public_details_only_active_text_and_approved_leaves(ctx: Context)
         "office",
         "interests",
         "free_answers",
+        "avatar",
     }

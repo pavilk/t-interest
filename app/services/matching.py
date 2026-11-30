@@ -102,6 +102,7 @@ class MatchingService:
             PersonRecommendationOut(
                 user=PublicProfile(
                     id=users[candidate_id].id,
+                    avatar=users[candidate_id].avatar,
                     name=users[candidate_id].name,
                     about=users[candidate_id].about,
                     office=users[candidate_id].office,

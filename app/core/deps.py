@@ -20,9 +20,11 @@ from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.rate_limit import RateLimiter, TokenBucketLimiter
 from app.core.security import decode_token
 from app.models import User
+from app.repositories.avatar import SqlAvatarRepository
 from app.repositories.chat import SqlChatRepository
 from app.repositories.interest import SqlInterestRepository
 from app.repositories.interfaces import (
+    AvatarRepository,
     ChatRepository,
     InterestRepository,
     MatchRepository,
@@ -34,6 +36,7 @@ from app.repositories.match import SqlMatchRepository
 from app.repositories.office import SqlOfficeRepository
 from app.repositories.survey import SqlSurveyRepository
 from app.repositories.user import SqlUserRepository
+from app.services.avatar import AvatarService
 from app.services.chat import ChatService
 from app.services.identity import AuthenticatedUser, IdentityService
 from app.services.matching import MatchingService
@@ -86,19 +89,39 @@ ChatEventsDep = Annotated[ChatEventSink, Depends(get_chat_events)]
 RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 
 
+def get_avatar_repository(session: SessionDep) -> AvatarRepository:
+    return SqlAvatarRepository(session)
+
+
+AvatarRepositoryDep = Annotated[AvatarRepository, Depends(get_avatar_repository)]
+
+
+def get_avatar_service(avatars: AvatarRepositoryDep, users: UserRepositoryDep) -> AvatarService:
+    return AvatarService(avatars, users)
+
+
+AvatarServiceDep = Annotated[AvatarService, Depends(get_avatar_service)]
+
+
 # --- сервисы ---
 
 
 def get_identity_service(
-    users: UserRepositoryDep, offices: OfficeRepositoryDep, settings: SettingsDep
+    users: UserRepositoryDep,
+    offices: OfficeRepositoryDep,
+    settings: SettingsDep,
+    avatars: AvatarServiceDep,
 ) -> IdentityService:
-    return IdentityService(users, offices, settings)
+    return IdentityService(users, offices, settings, avatars)
 
 
 def get_chat_service(
-    chats: ChatRepositoryDep, events: ChatEventsDep, limiter: RateLimiterDep
+    chats: ChatRepositoryDep,
+    events: ChatEventsDep,
+    limiter: RateLimiterDep,
+    avatars: AvatarServiceDep,
 ) -> ChatService:
-    return ChatService(chats, events, limiter)
+    return ChatService(chats, events, limiter, avatars)
 
 
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]

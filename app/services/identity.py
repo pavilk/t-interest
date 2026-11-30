@@ -21,6 +21,7 @@ from app.models import Office, User, UserRole
 from app.repositories.interfaces import OfficeRepository, UserRepository
 from app.schemas.auth import LoginRequest, RegisterRequest, TokenPair
 from app.schemas.user import MeOut, OfficeOut, PublicIdentityOut, UpdateMeRequest
+from app.services.avatar import AvatarService
 
 # Хэш для сравнения, когда пользователя нет: вход по несуществующему email
 # занимает столько же времени, сколько по существующему.
@@ -37,8 +38,13 @@ class IdentityService:
     """Регистрация, вход, токены и профиль текущего пользователя."""
 
     def __init__(
-        self, users: UserRepository, offices: OfficeRepository, settings: Settings
+        self,
+        users: UserRepository,
+        offices: OfficeRepository,
+        settings: Settings,
+        avatars: AvatarService | None = None,
     ) -> None:
+        self._avatars = avatars
         self._users = users
         self._offices = offices
         self._settings = settings
@@ -93,7 +99,10 @@ class IdentityService:
     async def get_me(self, user_id: int) -> MeOut:
         user = await self._get_user(user_id)
         office = await self._get_office(user.office_id)
-        return self._to_me(user, office)
+        result = self._to_me(user, office)
+        if self._avatars is not None:
+            result.avatar = await self._avatars.current(user_id)
+        return result
 
     async def update_me(self, user_id: int, data: UpdateMeRequest) -> MeOut:
         user = await self._get_user(user_id)
@@ -106,7 +115,10 @@ class IdentityService:
             user.about = data.about.strip() or None
         # изменения объекта попадут в БД при commit в get_session
         office = await self._get_office(user.office_id)
-        return self._to_me(user, office)
+        result = self._to_me(user, office)
+        if self._avatars is not None:
+            result.avatar = await self._avatars.current(user_id)
+        return result
 
     async def list_offices(self) -> list[OfficeOut]:
         return [OfficeOut.model_validate(o) for o in await self._offices.list_all()]
@@ -135,8 +147,10 @@ class IdentityService:
             return {}
         users = await self._users.list_by_ids(user_ids)
         offices = {office.id: office for office in await self._offices.list_all()}
+        avatars = await self._avatars.current_for_users(user_ids) if self._avatars else {}
         return {
             user.id: PublicIdentityOut(
+                avatar=avatars.get(user.id),
                 id=user.id,
                 name=user.name,
                 about=user.about,

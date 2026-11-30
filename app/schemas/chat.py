@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.models import ChatType
+from app.schemas.avatar import AvatarOut
 
 MESSAGE_MAX_LENGTH = 4000
 # сырой текст может быть чуть длиннее: пробелы по краям обрезает сервис, он же проверяет длину
@@ -14,6 +15,10 @@ RAW_TEXT_MAX_LENGTH = MESSAGE_MAX_LENGTH + 100
 class UserBrief(BaseModel):
     id: int
     name: str
+
+
+class ChatPeer(UserBrief):
+    avatar: AvatarOut | None = None
 
 
 class MessageOut(BaseModel):
@@ -31,7 +36,7 @@ class ChatOut(BaseModel):
     type: ChatType
     title: str = Field(description="Для direct — имя собеседника, для group — название группы")
     group_id: int | None
-    peer: UserBrief | None = Field(description="Собеседник, только для direct")
+    peer: ChatPeer | None = Field(description="Собеседник, только для direct")
     last_message: MessageOut | None
     unread_count: int
     last_read_message_id: int | None

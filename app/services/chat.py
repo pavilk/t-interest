@@ -5,7 +5,15 @@ from app.core.errors import ConflictError, DomainValidationError, NotFoundError
 from app.core.rate_limit import RateLimiter
 from app.models import ChatType
 from app.repositories.interfaces import ChatRepository, ChatSummaryView, MessageView, UserBriefView
-from app.schemas.chat import MESSAGE_MAX_LENGTH, ChatOut, MessageOut, MessagePage, UserBrief
+from app.schemas.chat import (
+    MESSAGE_MAX_LENGTH,
+    ChatOut,
+    ChatPeer,
+    MessageOut,
+    MessagePage,
+    UserBrief,
+)
+from app.services.avatar import AvatarService
 from app.services.notifier import (
     ChatCreated,
     ChatEventSink,
@@ -30,7 +38,14 @@ class ChatService:
     неразличимы (chat_not_found). События уходят клиентам только после commit.
     """
 
-    def __init__(self, chats: ChatRepository, events: ChatEventSink, limiter: RateLimiter) -> None:
+    def __init__(
+        self,
+        chats: ChatRepository,
+        events: ChatEventSink,
+        limiter: RateLimiter,
+        avatars: AvatarService | None = None,
+    ) -> None:
+        self._avatars = avatars
         self._chats = chats
         self._events = events
         self._limiter = limiter
@@ -38,13 +53,24 @@ class ChatService:
     # --- чтение ---
 
     async def list_chats(self, user_id: int) -> list[ChatOut]:
-        return [_to_chat(c) for c in await self._chats.list_user_chats(user_id, CHATS_LIST_LIMIT)]
+        result = [_to_chat(c) for c in await self._chats.list_user_chats(user_id, CHATS_LIST_LIMIT)]
+        await self._enrich_peers(result)
+        return result
 
     async def get_chat(self, user_id: int, chat_id: int) -> ChatOut:
         chat = await self._chats.get_user_chat(user_id, chat_id)
         if chat is None:
             raise _chat_not_found()
-        return _to_chat(chat)
+        result = _to_chat(chat)
+        await self._enrich_peers([result])
+        return result
+
+    async def _enrich_peers(self, chats: list[ChatOut]) -> None:
+        if self._avatars is not None:
+            avatars = await self._avatars.current_for_users([c.peer.id for c in chats if c.peer])
+            for chat in chats:
+                if chat.peer is not None:
+                    chat.peer.avatar = avatars.get(chat.peer.id)
 
     async def get_messages(
         self,
@@ -189,7 +215,7 @@ def _to_chat(chat: ChatSummaryView) -> ChatOut:
         type=chat.type,
         title=title,
         group_id=chat.group_id,
-        peer=_to_user(chat.peer) if chat.peer is not None else None,
+        peer=ChatPeer(id=chat.peer.id, name=chat.peer.name) if chat.peer is not None else None,
         last_message=_to_message(chat.last_message) if chat.last_message is not None else None,
         unread_count=chat.unread_count,
         last_read_message_id=chat.last_read_message_id,

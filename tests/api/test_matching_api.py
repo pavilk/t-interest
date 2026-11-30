@@ -48,6 +48,7 @@ async def test_public_response_and_empty_result(
         {
             "user": {
                 "id": 2,
+                "avatar": None,
                 "name": "Второй",
                 "about": "Описание",
                 "office": {"id": 1, "city": "Екатеринбург", "name": "Офис на Ленина"},
@@ -123,7 +124,7 @@ async def test_openapi_matching(client: AsyncClient) -> None:
         "/InterestOut"
     )
     public = schema["components"]["schemas"]["PublicProfile"]["properties"]
-    assert set(public) == {"id", "name", "about", "office", "interests", "free_answers"}
+    assert set(public) == {"id", "name", "about", "office", "interests", "free_answers", "avatar"}
 
 
 async def test_like_and_skip_flow_creates_one_chat(

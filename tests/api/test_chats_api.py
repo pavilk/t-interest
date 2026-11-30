@@ -158,6 +158,16 @@ async def test_empty_message_is_422(
 async def test_rate_limit_is_429_in_common_format(
     client: AsyncClient, pair: tuple[int, dict[str, str], dict[str, str]]
 ) -> None:
+    from fastapi import FastAPI
+
+    from app.core.deps import get_rate_limiter
+    from app.core.rate_limit import TokenBucketLimiter
+
+    # Freeze bucket time so machine speed cannot replenish tokens during the burst.
+    transport_app = client._transport.app
+    assert isinstance(transport_app, FastAPI)
+    transport_app.dependency_overrides[get_rate_limiter] = lambda: limiter
+    limiter = TokenBucketLimiter(5, 10, clock=lambda: 0.0)
     chat_id, anya_auth, _ = pair
     statuses = []
     for i in range(12):  # всплеск по умолчанию — 10

@@ -350,3 +350,48 @@ SurveyServiceDep = Annotated[SurveyService, Depends(get_survey_service)]
 | **matching — люди и действия готовы** | `excluded_user_ids(user_id)`, `get_or_create_for_update(a, b)`; каноническая пара и блокировка строки                                                                | `recommend_people`, `like`, `skip`, чистые `jaccard`/`score`. Одного like достаточно; skip личный. Like создаёт личный чат                                                      | Contracts → matching, Decisions 4–5 |
 | **groups**                            | `GroupRepository`: `get`, `get_active_by_interest`, `add`, `list_pending`, `add_member`, `is_member`, `recommend_for_interests`                                      | `GroupService`: `create_request`, `approve`/`reject` (только moderator/admin), `join`, `leave`                                                                                | Contracts → groups                  |
 | **search**                            | `SearchRepository`: `ILIKE` по людям и одобренным группам                                                                                                            | `SearchService`: строка ≥ 2 символов, limit 20                                                                                                                                | Data flow → 6                       |
+
+
+## Профиль и аватарки
+
+`PATCH /api/v1/me` принимает любое сочетание `name`, `about`, `office_id`.
+Для отдельного сохранения «О себе» достаточно `{"about": "Люблю театр"}`.
+Пропущенные поля и явный `null` сохраняют прежние значения. `{"about": ""}`
+очищает описание. Имя из пробелов и U+0000 в текстовых полях дают 422.
+
+Все ручки аватарок требуют `Authorization: Bearer <access_token>` и доступны до
+завершения анкеты. Вошедший коллега может читать всю галерею, изменять её может владелец.
+
+| Метод и путь после `/api/v1` | Результат |
+| --- | --- |
+| `POST /me/avatars` | Multipart `file`, 201 с метаданными, новое фото сразу текущее |
+| `GET /me/avatar` | 200 с текущим фото или JSON null |
+| `GET /users/{user_id}/avatars` | 200 `{current_avatar, previous_avatars}` |
+| `PUT /me/avatar` | JSON `{avatar_id: id}` или `{avatar_id: null}`, 200 с текущим фото или null |
+| `DELETE /me/avatars/{avatar_id}` | 204, удаление текущего возвращает заглушку |
+| `GET /avatars/{avatar_id}/image` | WebP с `Cache-Control: private, no-store` |
+
+Метаданные — `{id, url, created_at}`. URL относительный, от корня API-сервера.
+Поле `avatar` добавлено в `MeOut`, публичный профиль рекомендаций и `ChatOut.peer`.
+В галерее текущий снимок выделен отдельно, остальные идут по `(created_at DESC, id DESC)`.
+Выбор старого фото не меняет дату его загрузки. Сброс сохраняет все фото в галерее.
+Удаление окончательное. Повторное удаление, чужое фото для изменения и неизвестный ID дают
+404 `avatar_not_found`; неизвестный пользователь — 404 `user_not_found`.
+
+Фронт получает изображение через `fetch(url, {headers: {Authorization: ...}})`,
+создаёт `URL.createObjectURL(await response.blob())` и использует его в `<img>`.
+При освобождении компонента или смене изображения нужно вызвать `URL.revokeObjectURL`.
+После выпуска фронт обновляет типы из `/openapi.json` и состояние после изменений.
+В репозитории бэкенда генератор фронтенд-типов отсутствует.
+
+Лимиты загрузки — 5 МиБ на файл, 4096 px на сторону, 16 млн пикселей, JPEG/PNG/WebP
+с одним кадром. Сервер применяет EXIF-ориентацию, обрезает центр до квадрата,
+уменьшает до 512×512 без увеличения и хранит WebP без исходных метаданных в PostgreSQL.
+Максимум 20 фото; при заполнении возвращается 409 `avatar_limit_reached`.
+Превышение байтов даёт 413 `avatar_too_large`, неверное изображение — 422 `invalid_avatar`.
+Тело multipart ограничено 5 МиБ + 64 КиБ до разбора, включая chunked-запросы.
+
+Миграция `e2a74810c9bd` идёт поверх `d730e1a29c84`. Новые и существующие пользователи
+изначально без аватара. Downgrade с сохранёнными фото прекращается до удаления данных
+с требованием восстановления резервной копии. Резервная копия БД включает изображения.
+Изменения галереи сериализуются блокировкой пользователя и коммитятся зависимостью сессии.

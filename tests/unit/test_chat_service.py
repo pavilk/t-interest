@@ -11,7 +11,7 @@ from app.core.errors import (
     RateLimitedError,
 )
 from app.repositories.interfaces import ChatRepository
-from app.schemas.chat import UserBrief
+from app.schemas.chat import ChatPeer
 from app.services.chat import ChatService
 from app.services.notifier import ChatCreated, ChatRemoved, MessageCreated, ReadUpdated
 from tests.fakes.repositories import FakeChatEventSink, FakeChatRepository, FakeRateLimiter
@@ -233,7 +233,7 @@ async def test_chat_title_and_peer(service: ChatService, direct: int) -> None:
     chats = {c.id: c for c in await service.list_chats(ANYA)}
 
     assert chats[direct].title == "Борис"
-    assert chats[direct].peer == UserBrief(id=BORIS, name="Борис")
+    assert chats[direct].peer == ChatPeer(id=BORIS, name="Борис")
     assert chats[group_chat].title == "Волейбол"
     assert chats[group_chat].peer is None
     assert chats[group_chat].last_message is None
