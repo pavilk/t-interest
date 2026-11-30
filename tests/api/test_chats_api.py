@@ -101,7 +101,15 @@ async def test_send_list_and_read(
     assert repeated.json() == message
     assert message["text"] == "привет"
     assert message["client_msg_id"] == client_msg_id
-    assert set(message) == {"id", "chat_id", "sender", "text", "created_at", "client_msg_id"}
+    assert set(message) == {
+        "id",
+        "chat_id",
+        "kind",
+        "sender",
+        "text",
+        "created_at",
+        "client_msg_id",
+    }
 
     listed = (await client.get("/api/v1/chats", headers=boris_auth)).json()
     assert [(c["id"], c["title"], c["unread_count"]) for c in listed] == [(chat_id, "anya", 1)]
@@ -168,5 +176,9 @@ async def test_openapi_contains_chat_schemas(client: AsyncClient) -> None:
 
     for name in ("ChatOut", "MessageOut", "MessagePage", "SendMessageRequest"):
         assert name in schema["components"]["schemas"]
+    message = schema["components"]["schemas"]["MessageOut"]
+    assert {"kind", "sender"} <= set(message["required"])
+    assert message["properties"]["kind"]["enum"] == ["user", "system"]
+    assert {"type": "null"} in message["properties"]["sender"]["anyOf"]
     send = schema["paths"]["/api/v1/chats/{chat_id}/messages"]["post"]["responses"]
     assert {"201", "404", "409", "422", "429"} <= set(send)

@@ -96,6 +96,16 @@ async def test_blank_message_rejected_by_db(
         await session.flush()
 
 
+async def test_system_message_cannot_have_client_id(
+    session: AsyncSession, repo: SqlChatRepository, make_user: MakeUser
+) -> None:
+    anya, boris = await users(make_user, session, "Аня", "Борис")
+    chat_id, _ = await repo.get_or_create_direct("1:2", (anya, boris))
+    session.add(Message(chat_id=chat_id, text="Привет", client_msg_id=uuid4()))
+    with pytest.raises(IntegrityError, match="ck_messages_system_has_no_client_id"):
+        await session.flush()
+
+
 async def test_client_msg_id_unique_per_sender_but_null_allowed(
     session: AsyncSession, repo: SqlChatRepository, make_user: MakeUser
 ) -> None:

@@ -10,7 +10,7 @@ from app.core import db
 from app.core.config import Settings, get_settings
 from app.core.security import create_token
 from app.main import create_app
-from app.models import Chat, Match, MatchStatus, User
+from app.models import Chat, Match, MatchStatus, Message, User
 from app.repositories.match import SqlMatchRepository
 from app.services.chat import ChatService
 
@@ -87,6 +87,19 @@ async def test_skip_then_like_persists_pair_and_excludes_both_users(
     assert response.status_code == 200
     chat_id = response.json()["chat_id"]
     assert response.json() == {"matched": True, "chat_id": chat_id}
+    histories = []
+    for auth in (first, second):
+        history = (
+            await action_client.get(f"/api/v1/chats/{chat_id}/messages", headers=auth)
+        ).json()
+        (welcome,) = history["items"]
+        assert welcome["kind"] == "system" and welcome["sender"] is None
+        assert welcome["client_msg_id"] is None
+        assert welcome["text"] == "Вы в одном чате! Поздоровайтесь и расскажите немного о себе"
+        card = (await action_client.get(f"/api/v1/chats/{chat_id}", headers=auth)).json()
+        assert card["last_message"] == welcome and card["unread_count"] == 0
+        histories.append(history)
+    assert histories[0] == histories[1]
     for auth, target in [(first, 2), (second, 1)]:
         response = await action_client.post(f"/api/v1/matches/{target}/like", headers=auth)
         assert response.status_code == 200
@@ -103,6 +116,13 @@ async def test_skip_then_like_persists_pair_and_excludes_both_users(
         )
         (chat,) = await session.scalars(select(Chat))
         assert (chat.id, chat.direct_key) == (chat_id, "1:2")
+        assert await session.scalar(select(func.count()).select_from(Message)) == 1
+    sent = await action_client.post(
+        f"/api/v1/chats/{chat_id}/messages", json={"text": "Привет"}, headers=first
+    )
+    assert sent.status_code == 201 and sent.json()["kind"] == "user"
+    card = (await action_client.get(f"/api/v1/chats/{chat_id}", headers=second)).json()
+    assert card["last_message"] == sent.json() and card["unread_count"] == 1
 
 
 @pytest.mark.parametrize(
@@ -171,6 +191,7 @@ async def test_concurrent_actions_serialize_one_pair(
         liked = "like" in (first_action, second_action)
         # гонка двух like не создаёт второй личный чат
         assert await session.scalar(select(func.count()).select_from(Chat)) == int(liked)
+        assert await session.scalar(select(func.count()).select_from(Message)) == int(liked)
 
 
 @pytest.mark.parametrize("failure", ["integration", "commit"])
@@ -213,3 +234,4 @@ async def test_failed_like_rolls_back_pair_changes(
             assert pairs == []
         # чат откатывается вместе с парой: одна транзакция
         assert await session.scalar(select(func.count()).select_from(Chat)) == 0
+        assert await session.scalar(select(func.count()).select_from(Message)) == 0

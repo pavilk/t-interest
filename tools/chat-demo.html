@@ -21,6 +21,7 @@
   #messages { flex: 1; overflow: auto; padding: 12px; }
   .msg { margin: 6px 0; max-width: 70%; padding: 6px 10px; border-radius: 8px; background: #f2f2f2; }
   .msg.mine { margin-left: auto; background: #dcecff; }
+  .msg.system { margin-inline: auto; text-align: center; color: #555; }
   .msg small { color: #777; display: block; }
   .msg.pending { opacity: .5; }
   form#send { display: flex; gap: 6px; padding: 12px; border-top: 1px solid #ddd; }
@@ -86,10 +87,10 @@ async function loadChats() {
 
 function renderMessage(message, isPending = false) {
   const el = document.createElement("div");
-  el.className = "msg" + (message.sender.id === me ? " mine" : "") + (isPending ? " pending" : "");
+  el.className = "msg" + (message.sender?.id === me ? " mine" : "") + (message.kind === "system" ? " system" : "") + (isPending ? " pending" : "");
   el.dataset.id = message.id ?? "";
   const meta = document.createElement("small");
-  meta.textContent = message.sender.name + (message.created_at ? " · " + new Date(message.created_at).toLocaleTimeString() : "");
+  meta.textContent = (message.sender?.name ?? "Система") + (message.created_at ? " · " + new Date(message.created_at).toLocaleTimeString() : "");
   el.append(meta, document.createTextNode(message.text));
   $("messages").append(el);
   $("messages").scrollTop = $("messages").scrollHeight;
@@ -118,7 +119,7 @@ function onFrame(frame) {
     if (optimistic) { optimistic.remove(); pending.delete(message.client_msg_id); }
     if (message.chat_id === current && !hasMessage(message.id)) {
       renderMessage(message);
-      if (message.sender.id !== me) ws.send(JSON.stringify({ type: "read", chat_id: current, message_id: message.id }));
+      if (message.sender?.id !== me) ws.send(JSON.stringify({ type: "read", chat_id: current, message_id: message.id }));
     }
     loadChats();
   } else if (frame.type === "read" || frame.type === "chat_created" || frame.type === "chat_removed") {

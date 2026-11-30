@@ -53,11 +53,14 @@ class Message(Base):
         # идемпотентная отправка: повтор client_msg_id не создаёт дубль; NULL не конфликтуют
         UniqueConstraint("sender_id", "client_msg_id"),
         CheckConstraint("length(btrim(text)) > 0", name="text_not_blank"),
+        CheckConstraint(
+            "sender_id IS NOT NULL OR client_msg_id IS NULL", name="system_has_no_client_id"
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     chat_id: Mapped[int] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"))
-    sender_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    sender_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     text: Mapped[str] = mapped_column(String(4000))
     client_msg_id: Mapped[UUID | None]
     created_at: Mapped[datetime] = created_at_column()

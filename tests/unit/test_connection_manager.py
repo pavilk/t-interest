@@ -42,6 +42,7 @@ async def drain(*conns: Connection) -> None:
 
 def message(chat_id: int = 1) -> MessageOut:
     return MessageOut(
+        kind="user",
         id=1,
         chat_id=chat_id,
         sender=UserBrief(id=1, name="Аня"),

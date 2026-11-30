@@ -255,7 +255,9 @@ class FakeChatRepository:
             else None,
             last_message=chat_messages[-1] if chat_messages else None,
             unread_count=sum(
-                1 for m in chat_messages if m.id > (last_read or 0) and m.sender.id != user_id
+                1
+                for m in chat_messages
+                if m.id > (last_read or 0) and m.sender is not None and m.sender.id != user_id
             ),
             last_read_message_id=last_read,
             created_at=chat.created_at,
@@ -322,7 +324,9 @@ class FakeChatRepository:
             (
                 m
                 for m in self.messages
-                if m.sender.id == sender_id and m.client_msg_id == client_msg_id
+                if m.sender is not None
+                and m.sender.id == sender_id
+                and m.client_msg_id == client_msg_id
             ),
             None,
         )
@@ -344,6 +348,18 @@ class FakeChatRepository:
         )
         self.messages.append(message)
         return message, True
+
+    async def add_system_message(self, chat_id: int, text: str) -> MessageView:
+        message = MessageView(
+            id=len(self.messages) + 1,
+            chat_id=chat_id,
+            sender=None,
+            text=text,
+            created_at=self._now(),
+            client_msg_id=None,
+        )
+        self.messages.append(message)
+        return message
 
     async def list_messages(
         self, chat_id: int, *, before_id: int | None, after_id: int | None, limit: int

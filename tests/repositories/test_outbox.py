@@ -4,10 +4,15 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.core.db as db
 from app.core.db import get_outbox, session_scope
-from tests.repositories.conftest import SessionFactory
+from app.repositories.chat import SqlChatRepository
+from app.services.chat import ChatService
+from app.services.notifier import ChatCreated
+from tests.fakes.repositories import FakeRateLimiter
+from tests.repositories.conftest import MakeUser, SessionFactory
 
 pytestmark = pytest.mark.postgres
 
@@ -49,6 +54,32 @@ async def test_rollback_discards_events() -> None:
             raise RuntimeError("boom")
 
     assert recorder.events == []
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+async def test_welcome_and_chat_event_share_transaction(
+    session_factory: SessionFactory, session: AsyncSession, make_user: MakeUser, rollback: bool
+) -> None:
+    anya, boris = await make_user("Аня"), await make_user("Борис")
+    await session.commit()
+    recorder = Recorder()
+    try:
+        async with session_scope(recorder) as transaction:
+            service = ChatService(
+                SqlChatRepository(transaction), get_outbox(transaction), FakeRateLimiter()
+            )
+            chat_id = await service.ensure_direct_chat(anya, boris)
+            assert recorder.events == []
+            async with session_factory() as observer:
+                assert await observer.scalar(text("SELECT count(*) FROM messages")) == 0
+            if rollback:
+                raise RuntimeError("rollback welcome")
+    except RuntimeError:
+        if not rollback:
+            raise
+    assert recorder.events == ([] if rollback else [ChatCreated(chat_id, (anya, boris))])
+    async with session_factory() as observer:
+        assert await observer.scalar(text("SELECT count(*) FROM messages")) == int(not rollback)
 
 
 async def test_savepoint_does_not_publish_or_discard() -> None:

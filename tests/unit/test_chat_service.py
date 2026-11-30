@@ -97,7 +97,7 @@ async def test_send_message_validates_text(
         await service.send_message(ANYA, direct, text, None)
 
     assert exc.value.code == code
-    assert chats.messages == []
+    assert len(chats.messages) == 1 and chats.messages[0].sender is None
 
 
 async def test_send_message_accepts_exactly_max_length(service: ChatService, direct: int) -> None:
@@ -119,7 +119,7 @@ async def test_repeated_client_msg_id_returns_same_message_once(
     second = await service.send_message(ANYA, direct, "привет", client_msg_id)
 
     assert first == second
-    assert len(chats.messages) == 1
+    assert len(chats.messages) == 2
     assert len(events.events) == 1
     assert limiter.calls == [ANYA]
 
@@ -135,7 +135,7 @@ async def test_client_msg_id_from_another_chat_is_conflict(
         await service.send_message(ANYA, other, "привет", client_msg_id)
 
     assert exc.value.code == "client_msg_id_reused"
-    assert len(chats.messages) == 1
+    assert len(chats.messages) == 3
 
 
 async def test_rate_limited_send_writes_nothing(
@@ -150,7 +150,7 @@ async def test_rate_limited_send_writes_nothing(
     with pytest.raises(RateLimitedError):
         await service.send_message(ANYA, direct, "привет", None)
 
-    assert chats.messages == []
+    assert len(chats.messages) == 1 and chats.messages[0].sender is None
     assert events.events == []
 
 
@@ -172,7 +172,7 @@ async def test_get_messages_pages_in_ascending_order(service: ChatService, direc
     older = await service.get_messages(
         BORIS, direct, before_id=last.items[0].id, after_id=None, limit=2
     )
-    newer = await service.get_messages(ANYA, direct, before_id=None, after_id=3, limit=10)
+    newer = await service.get_messages(ANYA, direct, before_id=None, after_id=4, limit=10)
 
     assert [m.text for m in last.items] == ["m3", "m4"] and last.has_more
     assert [m.text for m in older.items] == ["m1", "m2"] and older.has_more
@@ -236,9 +236,37 @@ async def test_chat_title_and_peer(service: ChatService, direct: int) -> None:
     assert chats[direct].peer == UserBrief(id=BORIS, name="Борис")
     assert chats[group_chat].title == "Волейбол"
     assert chats[group_chat].peer is None
+    assert chats[group_chat].last_message is None
 
 
 # --- ensure_direct_chat ---
+
+
+async def test_new_direct_chat_has_one_system_welcome(
+    service: ChatService, chats: FakeChatRepository
+) -> None:
+    chat_id = await service.ensure_direct_chat(ANYA, BORIS)
+    await service.ensure_direct_chat(BORIS, ANYA)
+    for user_id in (ANYA, BORIS):
+        page = await service.get_messages(user_id, chat_id, before_id=None, after_id=None, limit=30)
+        (welcome,) = page.items
+        assert welcome.kind == "system"
+        assert welcome.sender is None and welcome.client_msg_id is None
+        assert welcome.text == "Вы в одном чате! Поздоровайтесь и расскажите немного о себе"
+        chat = await service.get_chat(user_id, chat_id)
+        assert chat.last_message == welcome and chat.unread_count == 0
+    sent = await service.send_message(ANYA, chat_id, "Привет", None)
+    assert sent.kind == "user" and sent.sender is not None
+    assert (await service.get_chat(BORIS, chat_id)).unread_count == 1
+    assert (await service.get_chat(BORIS, chat_id)).last_message == sent
+
+
+async def test_existing_empty_chat_gets_no_welcome(
+    service: ChatService, chats: FakeChatRepository
+) -> None:
+    chat_id, _ = await chats.get_or_create_direct("1:2", (ANYA, BORIS))
+    assert await service.ensure_direct_chat(ANYA, BORIS) == chat_id
+    assert chats.messages == []
 
 
 async def test_ensure_direct_chat_is_idempotent_and_symmetric(

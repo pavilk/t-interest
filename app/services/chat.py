@@ -15,6 +15,7 @@ from app.services.notifier import (
 )
 
 CHATS_LIST_LIMIT = 200
+DIRECT_WELCOME_TEXT = "Вы в одном чате! Поздоровайтесь и расскажите немного о себе"
 _DELETED_USER_TITLE = "Пользователь удалён"
 
 
@@ -109,13 +110,14 @@ class ChatService:
     # --- для matching ---
 
     async def ensure_direct_chat(self, user_a: int, user_b: int) -> int:
-        """Личный чат пары; идемпотентно. Вызывается matching при взаимном лайке."""
+        """Личный чат пары с приветствием; идемпотентно. Вызывается matching при лайке."""
         if user_a == user_b:
             raise DomainValidationError("cannot_chat_self", "Нельзя создать чат с самим собой")
         chat_id, created = await self._chats.get_or_create_direct(
             direct_key(user_a, user_b), (user_a, user_b)
         )
         if created:
+            await self._chats.add_system_message(chat_id, DIRECT_WELCOME_TEXT)
             self._events.add(ChatCreated(chat_id=chat_id, user_ids=(user_a, user_b)))
         return chat_id
 
@@ -169,7 +171,8 @@ def _to_message(message: MessageView) -> MessageOut:
     return MessageOut(
         id=message.id,
         chat_id=message.chat_id,
-        sender=_to_user(message.sender),
+        kind="system" if message.sender is None else "user",
+        sender=_to_user(message.sender) if message.sender is not None else None,
         text=message.text,
         created_at=message.created_at,
         client_msg_id=message.client_msg_id,

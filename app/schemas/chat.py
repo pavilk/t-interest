@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -18,7 +19,8 @@ class UserBrief(BaseModel):
 class MessageOut(BaseModel):
     id: int
     chat_id: int
-    sender: UserBrief
+    kind: Literal["user", "system"]
+    sender: UserBrief | None
     text: str
     created_at: datetime
     client_msg_id: UUID | None
