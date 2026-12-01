@@ -1,8 +1,11 @@
-from fastapi import APIRouter
+from typing import Annotated
 
-from app.core.deps import CurrentUser, IdentityServiceDep
+from fastapi import APIRouter, Path
+
+from app.core.deps import CurrentUser, IdentityServiceDep, ProfileServiceDep
 from app.schemas.errors import error_responses
-from app.schemas.user import MeOut, OfficeOut, UpdateMeRequest
+from app.schemas.survey import MatchingInterests
+from app.schemas.user import MeOut, OfficeOut, PublicProfile, UpdateMeRequest
 
 router = APIRouter(tags=["profile"], responses=error_responses(401))
 
@@ -20,3 +23,19 @@ async def update_me(data: UpdateMeRequest, user: CurrentUser, service: IdentityS
 @router.get("/offices")
 async def list_offices(user: CurrentUser, service: IdentityServiceDep) -> list[OfficeOut]:
     return await service.list_offices()
+
+
+@router.get("/users/{user_id}", responses=error_responses(404, 422))
+async def get_public_profile(
+    user_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    user: CurrentUser,
+    service: ProfileServiceDep,
+) -> PublicProfile:
+    """Публичная карточка коллеги с аватаром, интересами и активными текстовыми ответами."""
+    return await service.get_public_profile(user_id)
+
+
+@router.get("/me/interests")
+async def get_my_interests(user: CurrentUser, service: ProfileServiceDep) -> MatchingInterests:
+    """Одобренные поднаправления и явно выбранные категории текущего пользователя."""
+    return await service.get_interests(user.id)

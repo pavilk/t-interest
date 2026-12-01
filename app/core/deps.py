@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Annotated, Protocol
 
+from anyio import CapacityLimiter
 from fastapi import Depends
 from fastapi.requests import HTTPConnection
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -41,6 +42,7 @@ from app.services.chat import ChatService
 from app.services.identity import AuthenticatedUser, IdentityService
 from app.services.matching import MatchingService
 from app.services.notifier import ChatEventSink
+from app.services.profile import ProfileService
 from app.services.survey import SurveyService
 
 # scope="function": commit в get_session выполняется до отправки ответа, а не после
@@ -69,6 +71,13 @@ ChatRepositoryDep = Annotated[ChatRepository, Depends(get_chat_repository)]
 
 
 # --- события и лимиты ---
+
+
+async def limit_password_changes(conn: HTTPConnection) -> AsyncIterator[None]:
+    """Route-level admission, entered before CurrentUser opens a DB transaction."""
+    limiter: CapacityLimiter = conn.app.state.password_change_slots
+    async with limiter:
+        yield
 
 
 def get_chat_events(session: SessionDep) -> ChatEventSink:
@@ -147,6 +156,13 @@ def get_survey_service(
 
 
 SurveyServiceDep = Annotated[SurveyService, Depends(get_survey_service)]
+
+
+def get_profile_service(identity: IdentityServiceDep, survey: SurveyServiceDep) -> ProfileService:
+    return ProfileService(identity, survey)
+
+
+ProfileServiceDep = Annotated[ProfileService, Depends(get_profile_service)]
 
 
 def get_match_repository(session: SessionDep) -> MatchRepository:

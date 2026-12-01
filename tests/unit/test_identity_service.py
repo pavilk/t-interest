@@ -201,3 +201,47 @@ async def test_update_me_rejects_unknown_office(
         await service.update_me(1, UpdateMeRequest(office_id=999))
 
     assert users.items[1].office_id == 1
+
+
+async def test_password_change_keeps_event_loop_available(service, users, monkeypatch):
+    import asyncio
+    import threading
+
+    from app.schemas.auth import ChangePasswordRequest
+    from app.services import identity
+
+    await service.register(register_request())
+    entered = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    release = threading.Event()
+    main_thread = threading.get_ident()
+    threads = []
+    original_verify = identity.verify_password
+    original_hash = identity.hash_password
+
+    def verify(password, password_hash):
+        threads.append(threading.get_ident())
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=2), "Password verification blocked the event loop"
+        return original_verify(password, password_hash)
+
+    def hash_new(password):
+        threads.append(threading.get_ident())
+        return original_hash(password)
+
+    monkeypatch.setattr(identity, "verify_password", verify)
+    monkeypatch.setattr(identity, "hash_password", hash_new)
+    task = asyncio.create_task(
+        service.change_password(
+            1, ChangePasswordRequest(current_password=PASSWORD, new_password="replacement-password")
+        )
+    )
+
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+    finally:
+        release.set()
+        await task
+    assert len(threads) == 2
+    assert all(thread != main_thread for thread in threads)
+    assert original_verify("replacement-password", users.items[1].password_hash)

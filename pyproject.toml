@@ -5,6 +5,7 @@ description = "Tinterest: бэкенд приложения по интерес�
 requires-python = ">=3.14"
 dependencies = [
     "fastapi",
+    "anyio",
     "uvicorn[standard]",
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg",

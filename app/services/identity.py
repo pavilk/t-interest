@@ -2,6 +2,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from anyio import to_thread
+
 from app.core.config import Settings
 from app.core.errors import (
     ConflictError,
@@ -19,7 +21,7 @@ from app.core.security import (
 )
 from app.models import Office, User, UserRole
 from app.repositories.interfaces import OfficeRepository, UserRepository
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenPair
+from app.schemas.auth import ChangePasswordRequest, LoginRequest, RegisterRequest, TokenPair
 from app.schemas.user import MeOut, OfficeOut, PublicIdentityOut, UpdateMeRequest
 from app.services.avatar import AvatarService
 
@@ -79,6 +81,21 @@ class IdentityService:
             # одна ошибка для «нет пользователя» и «неверный пароль»
             raise UnauthorizedError("invalid_credentials", "Неверная почта или пароль")
         return self._issue_tokens(user.id)
+
+    async def change_password(self, user_id: int, data: ChangePasswordRequest) -> None:
+        # Refresh after acquiring the lock: concurrent changes must verify the latest hash.
+        user = await self._users.get_by_id_for_update(user_id)
+        if user is None:
+            raise NotFoundError("user_not_found", "Пользователь не найден")
+        # AnyIO's bounded worker pool keeps Argon2 off the HTTP/WS event loop.
+        valid = await to_thread.run_sync(
+            verify_password, data.current_password.get_secret_value(), user.password_hash
+        )
+        if not valid:
+            raise UnauthorizedError("invalid_current_password", "Неверный текущий пароль")
+        user.password_hash = await to_thread.run_sync(
+            hash_password, data.new_password.get_secret_value()
+        )
 
     async def refresh(self, refresh_token: str) -> TokenPair:
         user_id = decode_token(refresh_token, "refresh", self._settings)

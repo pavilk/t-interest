@@ -1,3 +1,4 @@
+from anyio import CapacityLimiter
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -11,6 +12,7 @@ from app.core.config import CorsSettings
 def create_app() -> FastAPI:
     app = FastAPI(title="Tinterest API", version="0.1.0")
     register_error_handlers(app)
+    app.state.password_change_slots = CapacityLimiter(2)
     app.add_middleware(AvatarUploadLimit)
     origins = CorsSettings().origins
     if origins:
