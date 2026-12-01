@@ -6,6 +6,7 @@
 
 from dataclasses import dataclass
 from typing import Protocol
+from uuid import UUID
 
 from app.schemas.chat import MessageOut
 
@@ -35,7 +36,13 @@ class ChatRemoved:
     user_ids: tuple[int, ...]
 
 
-ChatEvent = MessageCreated | ReadUpdated | ChatCreated | ChatRemoved
+@dataclass(frozen=True)
+class SessionRevoked:
+    user_id: int
+    session_id: UUID | None = None
+
+
+ChatEvent = MessageCreated | ReadUpdated | ChatCreated | ChatRemoved | SessionRevoked
 
 
 class ChatEventSink(Protocol):

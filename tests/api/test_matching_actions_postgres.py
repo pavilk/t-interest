@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -8,11 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core import db
 from app.core.config import Settings, get_settings
-from app.core.security import create_token
 from app.main import create_app
 from app.models import Chat, Match, MatchStatus, Message, User
-from app.repositories.match import SqlMatchRepository
 from app.services.chat import ChatService
+from app.services.identity import IdentityService
+from tests.tokens import create_token
 
 pytestmark = pytest.mark.postgres
 RECOMMENDATIONS = "/api/v1/recommendations/people"
@@ -151,13 +151,13 @@ async def test_concurrent_actions_serialize_one_pair(
         response = await action_client.post("/api/v1/matches/2/skip", headers=headers(settings, 1))
         assert response.status_code == 204
     ready = asyncio.Barrier(2)
-    original = SqlMatchRepository.get_or_create_for_update
+    original = IdentityService.lock_active_users
 
-    async def start_together(self: SqlMatchRepository, user_a: int, user_b: int) -> Match:
+    async def start_together(self: IdentityService, user_ids: Sequence[int]) -> None:
         await asyncio.wait_for(ready.wait(), timeout=5)
-        return await original(self, user_a, user_b)
+        await original(self, user_ids)
 
-    monkeypatch.setattr(SqlMatchRepository, "get_or_create_for_update", start_together)
+    monkeypatch.setattr(IdentityService, "lock_active_users", start_together)
     results = await asyncio.wait_for(
         asyncio.gather(
             *[

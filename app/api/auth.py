@@ -1,8 +1,12 @@
 """Ручки входа. Роутер только принимает запрос, зовёт сервис и отдаёт ответ."""
 
-from fastapi import APIRouter, Depends, status
+from typing import Annotated
 
-from app.core.deps import CurrentUser, IdentityServiceDep, limit_password_changes
+from fastapi import APIRouter, Depends, status
+from fastapi.security import HTTPAuthorizationCredentials
+
+from app.core.deps import CurrentUser, IdentityServiceDep, _bearer, limit_password_changes
+from app.core.errors import UnauthorizedError
 from app.schemas.auth import (
     ChangePasswordRequest,
     LoginRequest,
@@ -45,3 +49,13 @@ async def change_password(
 ) -> None:
     """Сменить пароль после проверки текущего. Выданные JWT действуют до истечения срока."""
     await service.change_password(user.id, data)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, responses=error_responses(401))
+async def logout(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    service: IdentityServiceDep,
+) -> None:
+    if credentials is None:
+        raise UnauthorizedError("not_authenticated", "Нужна авторизация")
+    await service.logout(credentials.credentials)

@@ -155,7 +155,7 @@ class SqlChatRepository:
         query = select(exists().where(Message.id == message_id, Message.chat_id == chat_id))
         return bool(await self._session.scalar(query))
 
-    async def advance_read(self, chat_id: int, user_id: int, message_id: int) -> int:
+    async def advance_read(self, chat_id: int, user_id: int, message_id: int) -> int | None:
         last_read = await self._session.scalar(
             update(ChatMember)
             .where(ChatMember.chat_id == chat_id, ChatMember.user_id == user_id)
@@ -166,8 +166,7 @@ class SqlChatRepository:
             )
             .returning(ChatMember.last_read_message_id)
         )
-        assert last_read is not None
-        return int(last_read)
+        return int(last_read) if last_read is not None else None
 
     # --- запросы ---
 

@@ -7,10 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core import db
 from app.core.config import Settings, get_settings
-from app.core.security import create_token
 from app.main import create_app
 from app.models import User, UserAnswer, UserInterest
 from seeds.__main__ import seed
+from tests.tokens import create_token
 
 pytestmark = pytest.mark.postgres
 

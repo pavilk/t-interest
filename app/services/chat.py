@@ -120,7 +120,8 @@ class ChatService:
             return _to_message(_same_chat(message, chat_id))
 
         # своё сообщение не считается непрочитанным
-        await self._chats.advance_read(chat_id, user_id, message.id)
+        if await self._chats.advance_read(chat_id, user_id, message.id) is None:
+            raise _chat_not_found()
         out = _to_message(message)
         recipients = tuple(await self._chats.list_member_ids(chat_id))
         self._events.add(MessageCreated(message=out, recipient_ids=recipients))
@@ -131,6 +132,8 @@ class ChatService:
         if not await self._chats.message_in_chat(chat_id, message_id):
             raise DomainValidationError("message_not_in_chat", "Сообщение не из этого чата")
         last_read = await self._chats.advance_read(chat_id, user_id, message_id)
+        if last_read is None:
+            raise _chat_not_found()
         self._events.add(ReadUpdated(user_id=user_id, chat_id=chat_id, message_id=last_read))
 
     # --- для matching ---

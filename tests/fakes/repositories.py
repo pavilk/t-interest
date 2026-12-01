@@ -14,6 +14,7 @@ from uuid import UUID
 from app.core.errors import RateLimitedError
 from app.models import (
     AnswerOption,
+    AuthSession,
     ChatType,
     Interest,
     Match,
@@ -31,25 +32,50 @@ from app.services.notifier import ChatEvent
 class FakeUserRepository:
     def __init__(self) -> None:
         self.items: dict[int, User] = {}
+        self.auth_sessions: dict[UUID, AuthSession] = {}
         self._next_id = 1
 
     async def get_by_id(self, user_id: int) -> User | None:
-        return self.items.get(user_id)
+        user = self.items.get(user_id)
+        return user if user is not None and not user.is_deleted else None
 
-    async def get_by_id_for_update(self, user_id: int) -> User | None:
-        return self.items.get(user_id)
+    async def get_by_id_for_update(
+        self, user_id: int, *, no_key_update: bool = False
+    ) -> User | None:
+        user = self.items.get(user_id)
+        return user if user is not None and not user.is_deleted else None
 
     async def list_by_ids(self, user_ids: Sequence[int]) -> Sequence[User]:
-        return [u for u in self.items.values() if u.id in user_ids]
+        return [u for u in self.items.values() if u.id in user_ids and not u.is_deleted]
 
     async def get_by_email(self, email: str) -> User | None:
-        return next((u for u in self.items.values() if u.email == email), None)
+        return next((u for u in self.items.values() if u.email == email and not u.is_deleted), None)
 
     async def add(self, user: User) -> User:
         user.id = self._next_id  # как flush в БД: объект получает id
         self._next_id += 1
         self.items[user.id] = user
         return user
+
+    async def add_auth_session(self, auth_session: AuthSession) -> AuthSession:
+        self.auth_sessions[auth_session.id] = auth_session
+        return auth_session
+
+    async def get_auth_session(self, session_id: UUID) -> AuthSession | None:
+        return self.auth_sessions.get(session_id)
+
+    async def get_auth_session_for_update(self, session_id: UUID) -> AuthSession | None:
+        return self.auth_sessions.get(session_id)
+
+    async def revoke_auth_session(self, session_id: UUID, revoked_at: datetime) -> None:
+        session = self.auth_sessions.get(session_id)
+        if session is not None and session.revoked_at is None:
+            session.revoked_at = revoked_at
+
+    async def revoke_all_auth_sessions(self, user_id: int, revoked_at: datetime) -> None:
+        for session in self.auth_sessions.values():
+            if session.user_id == user_id and session.revoked_at is None:
+                session.revoked_at = revoked_at
 
 
 class FakeOfficeRepository:
@@ -100,7 +126,7 @@ class FakeSurveyRepository:
         selected = await self.get_user_matching_interests(list(self.users.items))
         candidates = []
         for user in self.users.items.values():
-            if not user.survey_completed or user.id in excluded_user_ids:
+            if user.is_deleted or not user.survey_completed or user.id in excluded_user_ids:
                 continue
             ids = {i.id for i in selected[user.id]}
             common_interest = bool(ids & interest_ids)
@@ -375,7 +401,9 @@ class FakeChatRepository:
     async def message_in_chat(self, chat_id: int, message_id: int) -> bool:
         return any(m.id == message_id and m.chat_id == chat_id for m in self.messages)
 
-    async def advance_read(self, chat_id: int, user_id: int, message_id: int) -> int:
+    async def advance_read(self, chat_id: int, user_id: int, message_id: int) -> int | None:
+        if (chat_id, user_id) not in self.members:
+            return None
         current = self.members[(chat_id, user_id)]
         self.members[(chat_id, user_id)] = max(current or 0, message_id)
         return max(current or 0, message_id)

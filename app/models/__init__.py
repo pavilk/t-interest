@@ -1,5 +1,6 @@
 """Все модели импортируются здесь, чтобы Base.metadata (и Alembic) видел каждую таблицу."""
 
+from app.models.auth_session import AuthSession
 from app.models.avatar import Avatar
 from app.models.base import Base
 from app.models.chat import Chat, ChatMember, ChatType, Message
@@ -19,6 +20,7 @@ from app.models.user import Office, User, UserRole
 __all__ = [
     "AnswerOption",
     "Avatar",
+    "AuthSession",
     "Base",
     "Chat",
     "ChatMember",

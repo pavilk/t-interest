@@ -7,17 +7,26 @@
 
 import asyncio
 import logging
+from uuid import UUID
 
 from fastapi import WebSocket
 from pydantic import BaseModel
 
 from app.schemas.ws import ChatCreatedFrame, ChatRemovedFrame, MessageFrame, ReadSyncFrame
-from app.services.notifier import ChatCreated, ChatEvent, ChatRemoved, MessageCreated, ReadUpdated
+from app.services.notifier import (
+    ChatCreated,
+    ChatEvent,
+    ChatRemoved,
+    MessageCreated,
+    ReadUpdated,
+    SessionRevoked,
+)
 
 logger = logging.getLogger(__name__)
 
 CLOSE_NORMAL = 1000
 CLOSE_TOO_BIG = 1009
+CLOSE_INTERNAL_ERROR = 1011
 CLOSE_TRY_AGAIN_LATER = 1013  # очередь переполнена: клиент переподключается и догружает after_id
 CLOSE_EVICTED = 4000  # открыто слишком много соединений, закрыто самое старое
 CLOSE_UNAUTHORIZED = 4401
@@ -27,9 +36,13 @@ CLOSE_FORBIDDEN = 4403
 class Connection:
     """Одно WS-соединение. В сокет пишет только `run_writer`."""
 
-    def __init__(self, websocket: WebSocket, user_id: int, queue_size: int) -> None:
+    def __init__(
+        self, websocket: WebSocket, user_id: int, queue_size: int, session_id: UUID | None = None
+    ) -> None:
         self.websocket = websocket
         self.user_id = user_id
+        self.session_id = session_id
+        self.access_token = ""
         self.close_code: int | None = None
         self._queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=queue_size)
 
@@ -89,6 +102,11 @@ class ConnectionManager:
     def publish(self, event: ChatEvent) -> None:
         frame: BaseModel
         match event:
+            case SessionRevoked(user_id=user_id, session_id=session_id):
+                for conn in self.connections_of(user_id):
+                    if session_id is None or conn.session_id == session_id:
+                        conn.request_close(CLOSE_UNAUTHORIZED)
+                return
             case MessageCreated(message=message, recipient_ids=recipients):
                 frame = MessageFrame(message=message)
             case ReadUpdated(user_id=user_id, chat_id=chat_id, message_id=message_id):

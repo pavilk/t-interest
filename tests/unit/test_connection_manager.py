@@ -1,13 +1,14 @@
 import asyncio
 import json
 from typing import Any, cast
+from uuid import uuid4
 
 from fastapi import WebSocket
 
 from app.api.connections import Connection, ConnectionManager
 from app.schemas.chat import MessageOut, UserBrief
 from app.schemas.ws import PongFrame
-from app.services.notifier import ChatCreated, MessageCreated, ReadUpdated
+from app.services.notifier import ChatCreated, MessageCreated, ReadUpdated, SessionRevoked
 
 
 class FakeSocket:
@@ -38,6 +39,22 @@ async def drain(*conns: Connection) -> None:
     for conn in conns:
         conn.request_close(1000)
     await asyncio.gather(*writers)
+
+
+async def test_revocation_closes_session_or_all_account_connections() -> None:
+    manager = ConnectionManager()
+    first, first_socket = connect(manager, 1)
+    second, second_socket = connect(manager, 1)
+    other, other_socket = connect(manager, 2)
+    first.session_id, second.session_id = uuid4(), uuid4()
+    manager.publish(SessionRevoked(1, first.session_id))
+    assert first.close_code == 4401
+    assert second.close_code is None and other.close_code is None
+    manager.publish(SessionRevoked(1))
+    assert second.close_code == 4401 and other.close_code is None
+    await drain(first, second, other)
+    assert first_socket.closed_with == second_socket.closed_with == 4401
+    assert other_socket.closed_with == 1000
 
 
 def message(chat_id: int = 1) -> MessageOut:

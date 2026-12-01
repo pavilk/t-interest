@@ -53,6 +53,7 @@ class GroupMember(Base):
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
+    joined_at: Mapped[datetime] = created_at_column()
     role: Mapped[GroupMemberRole] = mapped_column(
         str_enum(GroupMemberRole, "group_member_role"),
         server_default=GroupMemberRole.MEMBER.value,

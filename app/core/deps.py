@@ -7,6 +7,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Protocol
 
 from anyio import CapacityLimiter
@@ -19,7 +20,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import EventPublisher, get_event_publisher, get_outbox, get_session, session_scope
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.rate_limit import RateLimiter, TokenBucketLimiter
-from app.core.security import decode_token
+from app.core.security import decode_session_token
 from app.models import User
 from app.repositories.avatar import SqlAvatarRepository
 from app.repositories.chat import SqlChatRepository
@@ -49,7 +50,6 @@ from app.services.survey import SurveyService
 SessionDep = Annotated[AsyncSession, Depends(get_session, scope="function")]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
-
 # --- репозитории ---
 
 
@@ -68,7 +68,6 @@ def get_chat_repository(session: SessionDep) -> ChatRepository:
 UserRepositoryDep = Annotated[UserRepository, Depends(get_user_repository)]
 OfficeRepositoryDep = Annotated[OfficeRepository, Depends(get_office_repository)]
 ChatRepositoryDep = Annotated[ChatRepository, Depends(get_chat_repository)]
-
 
 # --- события и лимиты ---
 
@@ -111,7 +110,6 @@ def get_avatar_service(avatars: AvatarRepositoryDep, users: UserRepositoryDep) -
 
 AvatarServiceDep = Annotated[AvatarService, Depends(get_avatar_service)]
 
-
 # --- сервисы ---
 
 
@@ -120,8 +118,9 @@ def get_identity_service(
     offices: OfficeRepositoryDep,
     settings: SettingsDep,
     avatars: AvatarServiceDep,
+    events: ChatEventsDep,
 ) -> IdentityService:
-    return IdentityService(users, offices, settings, avatars)
+    return IdentityService(users, offices, settings, avatars, events)
 
 
 def get_chat_service(
@@ -184,7 +183,6 @@ def get_matching_service(
 
 MatchingServiceDep = Annotated[MatchingService, Depends(get_matching_service)]
 
-
 # --- текущий пользователь ---
 
 _bearer = HTTPBearer(auto_error=False)
@@ -197,8 +195,17 @@ async def get_current_user(
 ) -> User:
     if credentials is None:
         raise UnauthorizedError("not_authenticated", "Нужна авторизация")
-    user = await users.get_by_id(decode_token(credentials.credentials, "access", settings))
-    if user is None:
+    user_id, _, sid = decode_session_token(credentials.credentials, "access", settings)
+    user = await users.get_by_id(user_id)
+    session = await users.get_auth_session(sid)
+    if (
+        session is None
+        or session.user_id != user_id
+        or session.revoked_at is not None
+        or session.expires_at <= datetime.now(UTC)
+    ):
+        raise UnauthorizedError("invalid_token", "Токен недействителен")
+    if user is None or user.is_deleted:
         raise UnauthorizedError("invalid_token", "Токен недействителен")
     return user
 
@@ -215,7 +222,6 @@ async def require_survey_completed(user: CurrentUser) -> User:
 
 SurveyCompletedUser = Annotated[User, Depends(require_survey_completed)]
 
-
 # --- WebSocket: сессия на каждый фрейм, а не на соединение ---
 
 
@@ -223,7 +229,6 @@ class ChatUnits(Protocol):
     """То, что нужно WS-эндпоинту. В API-тестах подменяется версией на фейках."""
 
     async def authenticate(self, access_token: str) -> AuthenticatedUser: ...
-
     def chat_service(self) -> AbstractAsyncContextManager[ChatService]: ...
 
 

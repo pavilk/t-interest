@@ -1,4 +1,6 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -6,13 +8,14 @@ from httpx import ASGITransport, AsyncClient
 from app.core import db
 from app.core.config import get_settings
 from app.core.errors import UnauthorizedError
-from app.core.security import create_token, hash_password, verify_password
+from app.core.security import hash_password, verify_password
 from app.main import create_app
-from app.models import User
+from app.models import AuthSession, User
 from app.repositories.office import SqlOfficeRepository
 from app.repositories.user import SqlUserRepository
 from app.schemas.auth import ChangePasswordRequest
 from app.services.identity import IdentityService
+from tests.tokens import create_token
 
 pytestmark = pytest.mark.postgres
 OLD_PASSWORD = "old-password-123"
@@ -113,6 +116,12 @@ async def test_password_queue_leaves_db_connections_for_profile(pg_data, setting
                 name="Третий",
                 office_id=1,
                 password_hash=password_hash,
+            )
+        )
+        await session.flush()
+        session.add(
+            AuthSession(
+                id=UUID(int=3), user_id=3, expires_at=datetime.now(UTC) + timedelta(days=14)
             )
         )
     monkeypatch.setattr(db, "get_session_factory", lambda: pg_data)

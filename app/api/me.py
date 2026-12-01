@@ -1,8 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Path
+from fastapi import APIRouter, Depends, Path, status
 
-from app.core.deps import CurrentUser, IdentityServiceDep, ProfileServiceDep
+from app.core.account_deps import AccountServiceDep
+from app.core.deps import CurrentUser, IdentityServiceDep, ProfileServiceDep, limit_password_changes
+from app.schemas.account import DeleteAccountRequest
 from app.schemas.errors import error_responses
 from app.schemas.survey import MatchingInterests
 from app.schemas.user import MeOut, OfficeOut, PublicProfile, UpdateMeRequest
@@ -39,3 +41,16 @@ async def get_public_profile(
 async def get_my_interests(user: CurrentUser, service: ProfileServiceDep) -> MatchingInterests:
     """Одобренные поднаправления и явно выбранные категории текущего пользователя."""
     return await service.get_interests(user.id)
+
+
+@router.delete(
+    "/me",
+    dependencies=[Depends(limit_password_changes, scope="function")],
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(404, 422),
+)
+async def delete_account(
+    data: DeleteAccountRequest, user: CurrentUser, service: AccountServiceDep
+) -> None:
+    """Удалить личные данные, сохранить обезличенную историю и отозвать все сессии."""
+    await service.delete_account(user.id, data)

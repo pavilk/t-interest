@@ -31,7 +31,18 @@ async def test_public_profile_has_only_public_fields(client, users, interests, s
     response = await client.get("/api/v1/users/2", headers=headers)
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"id", "name", "about", "office", "avatar", "interests", "free_answers"}
+    assert set(body) == {
+        "id",
+        "name",
+        "last_name",
+        "position",
+        "age",
+        "about",
+        "office",
+        "avatar",
+        "interests",
+        "free_answers",
+    }
     assert body["name"] == "Коллега"
     assert body["interests"] == [{"id": 11, "name": "Бег"}]
     assert body["free_answers"] == [
