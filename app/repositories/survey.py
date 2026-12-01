@@ -79,6 +79,7 @@ class SqlSurveyRepository:
                 select(User.id)
                 .where(
                     User.survey_completed,
+                    User.is_deleted.is_(False),
                     User.id.not_in(excluded_user_ids),
                     or_(common_interest, common_category, User.office_id == office_id),
                 )

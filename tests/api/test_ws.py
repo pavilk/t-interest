@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jwt
 import pytest
@@ -23,13 +23,13 @@ from app.core.deps import (
     get_user_repository,
 )
 from app.core.rate_limit import TokenBucketLimiter
-from app.core.security import create_token
 from app.main import create_app
 from app.models import Office, User, UserRole
 from app.services.chat import direct_key
 from app.services.notifier import ChatEvent
 from tests.fakes.repositories import FakeChatRepository, FakeOfficeRepository, FakeUserRepository
 from tests.fakes.units import FakeChatUnits
+from tests.tokens import create_access_token, create_token
 
 WS = "/api/v1/ws"
 ANYA, BORIS, VERA, NEWBIE = 1, 2, 3, 4
@@ -43,7 +43,7 @@ def ws_settings(settings: Settings) -> Settings:
 
 
 @pytest.fixture
-async def users() -> FakeUserRepository:
+async def users(settings: Settings) -> FakeUserRepository:
     repo = FakeUserRepository()
     for name, survey in (("Аня", True), ("Борис", True), ("Вера", True), ("Новичок", False)):
         await repo.add(
@@ -56,6 +56,8 @@ async def users() -> FakeUserRepository:
                 survey_completed=survey,
             )
         )
+    for user_id in repo.items:
+        create_access_token(user_id, settings, repo)
     return repo
 
 
@@ -127,6 +129,80 @@ def close_code(ws: WebSocketTestSession) -> int:
     return exc.value.code
 
 
+def test_logout_closes_only_its_session_socket(
+    client: TestClient,
+    connect: Connect,
+    users: FakeUserRepository,
+    ws_settings: Settings,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.core.security import create_token as signed_token
+    from app.models import AuthSession
+
+    first = connect(ANYA)
+    sid = uuid4()
+    users.auth_sessions[sid] = AuthSession(
+        id=sid,
+        user_id=ANYA,
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    second_token = signed_token(ANYA, "access", ws_settings, session_id=sid)
+    with client.websocket_connect(WS) as second:
+        second.send_json({"type": "auth", "token": second_token})
+        assert second.receive_json()["type"] == "auth_ok"
+        response = client.post(
+            "/api/v1/auth/logout",
+            headers={
+                "Authorization": f"Bearer {token(ANYA, ws_settings)}",
+            },
+        )
+        assert response.status_code == 204
+        assert close_code(first) == 4401
+        second.send_json({"type": "ping"})
+        assert second.receive_json() == {"type": "pong"}
+
+
+def test_revocation_during_handshake_is_not_missed(
+    client: TestClient,
+    users: FakeUserRepository,
+    ws_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.errors import UnauthorizedError
+    from app.services.notifier import SessionRevoked
+
+    original = FakeChatUnits.authenticate
+    calls = 0
+
+    async def revoke_between_auth_and_register(self, access_token):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise UnauthorizedError("invalid_token", "revoked")
+        identity = await original(self, access_token)
+        # The commit/event happens while there is no registered socket yet.
+        client.app.state.connections.publish(SessionRevoked(ANYA, identity.session_id))
+        return identity
+
+    monkeypatch.setattr(FakeChatUnits, "authenticate", revoke_between_auth_and_register)
+    with client.websocket_connect(WS) as ws:
+        ws.send_json({"type": "auth", "token": token(ANYA, ws_settings)})
+        assert close_code(ws) == 4401
+
+
+def test_incoming_frame_rechecks_revoked_session(
+    connect: Connect,
+    users: FakeUserRepository,
+) -> None:
+    from datetime import UTC, datetime
+
+    ws = connect(ANYA)
+    users.auth_sessions[UUID(int=ANYA)].revoked_at = datetime.now(UTC)
+    ws.send_json({"type": "ping"})
+    assert close_code(ws) == 4401
+
+
 def send_frame(chat_id: int, text: str = "привет") -> dict[str, Any]:
     return {"type": "send", "chat_id": chat_id, "text": text, "client_msg_id": str(uuid4())}
 
@@ -160,7 +236,12 @@ def test_survey_not_completed_closes_4403(
 def test_expired_token_closes_connection(client: TestClient, ws_settings: Settings) -> None:
     expires = int(time.time()) + 2  # exp в JWT — целые секунды
     short = jwt.encode(
-        {"sub": str(ANYA), "type": "access", "exp": expires},
+        {
+            "sub": str(ANYA),
+            "sid": str(UUID(int=ANYA)),
+            "type": "access",
+            "exp": expires,
+        },
         ws_settings.jwt_secret,
         algorithm=ws_settings.jwt_algorithm,
     )

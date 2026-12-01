@@ -1,10 +1,22 @@
 """Shared fictional PostgreSQL fixtures; never connects without TEST_DATABASE_URL."""
 
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.models import AnswerOption, Interest, Office, Question, QuestionType, User, UserRole
+from app.models import (
+    AnswerOption,
+    AuthSession,
+    Interest,
+    Office,
+    Question,
+    QuestionType,
+    User,
+    UserRole,
+)
 from app.repositories.interest import SqlInterestRepository
 from app.repositories.office import SqlOfficeRepository
 from app.repositories.survey import SqlSurveyRepository
@@ -62,6 +74,16 @@ async def populate(factory: async_sessionmaker[AsyncSession]) -> None:
             ]
         )
         await session.flush()
+        session.add_all(
+            [
+                AuthSession(
+                    id=UUID(int=user_id),
+                    user_id=user_id,
+                    expires_at=datetime.now(UTC) + timedelta(days=14),
+                )
+                for user_id in (1, 2)
+            ]
+        )
         session.add_all(
             [
                 AnswerOption(id=1, question_id=1, text="A", order=1, interest_id=11),

@@ -1,6 +1,9 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+from anyio import to_thread
 
 from app.core.config import Settings
 from app.core.errors import (
@@ -11,16 +14,18 @@ from app.core.errors import (
     UnauthorizedError,
 )
 from app.core.security import (
+    TokenType,
     create_token,
-    decode_token,
-    decode_token_claims,
+    decode_session_token,
     hash_password,
     verify_password,
 )
-from app.models import Office, User, UserRole
+from app.models import AuthSession, Office, User, UserRole
 from app.repositories.interfaces import OfficeRepository, UserRepository
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenPair
+from app.schemas.auth import ChangePasswordRequest, LoginRequest, RegisterRequest, TokenPair
 from app.schemas.user import MeOut, OfficeOut, PublicIdentityOut, UpdateMeRequest
+from app.services.avatar import AvatarService
+from app.services.notifier import ChatEventSink, SessionRevoked
 
 # Хэш для сравнения, когда пользователя нет: вход по несуществующему email
 # занимает столько же времени, сколько по существующему.
@@ -31,14 +36,22 @@ _DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-timing")
 class AuthenticatedUser:
     user_id: int
     expires_at: datetime  # когда истечёт access-токен: WS-соединение закрывается в этот момент
+    session_id: UUID | None = None
 
 
 class IdentityService:
     """Регистрация, вход, токены и профиль текущего пользователя."""
 
     def __init__(
-        self, users: UserRepository, offices: OfficeRepository, settings: Settings
+        self,
+        users: UserRepository,
+        offices: OfficeRepository,
+        settings: Settings,
+        avatars: AvatarService | None = None,
+        events: ChatEventSink | None = None,
     ) -> None:
+        self._events = events
+        self._avatars = avatars
         self._users = users
         self._offices = offices
         self._settings = settings
@@ -53,7 +66,6 @@ class IdentityService:
         await self._get_office(data.office_id)
         if await self._users.get_by_email(email) is not None:
             raise ConflictError("email_taken", "Пользователь с такой почтой уже есть")
-
         user = await self._users.add(
             User(
                 email=email,
@@ -64,7 +76,7 @@ class IdentityService:
                 survey_completed=False,
             )
         )
-        return self._issue_tokens(user.id)
+        return await self._new_session(user.id)
 
     async def login(self, data: LoginRequest) -> TokenPair:
         user = await self._users.get_by_email(data.email.lower())
@@ -72,31 +84,77 @@ class IdentityService:
         if not verify_password(data.password, password_hash) or user is None:
             # одна ошибка для «нет пользователя» и «неверный пароль»
             raise UnauthorizedError("invalid_credentials", "Неверная почта или пароль")
-        return self._issue_tokens(user.id)
+        return await self._new_session(user.id)
+
+    async def change_password(self, user_id: int, data: ChangePasswordRequest) -> None:
+        # Refresh after acquiring the lock: concurrent changes must verify the latest hash.
+        user = await self._users.get_by_id_for_update(user_id)
+        if user is None:
+            raise NotFoundError("user_not_found", "Пользователь не найден")
+        # AnyIO's bounded worker pool keeps Argon2 off the HTTP/WS event loop.
+        valid = await to_thread.run_sync(
+            verify_password, data.current_password.get_secret_value(), user.password_hash
+        )
+        if not valid:
+            raise UnauthorizedError("invalid_current_password", "Неверный текущий пароль")
+        user.password_hash = await to_thread.run_sync(
+            hash_password, data.new_password.get_secret_value()
+        )
+
+    async def _validate_token(
+        self, token: str, token_type: TokenType, *, lock: bool = False
+    ) -> tuple[User, AuthSession, datetime]:
+        user_id, expiry, sid = decode_session_token(token, token_type, self._settings)
+        user = await self._users.get_by_id(user_id)
+        session = await (
+            self._users.get_auth_session_for_update(sid)
+            if lock
+            else self._users.get_auth_session(sid)
+        )
+        if (
+            user is None
+            or user.is_deleted
+            or session is None
+            or session.user_id != user_id
+            or session.revoked_at is not None
+            or session.expires_at <= datetime.now(UTC)
+        ):
+            raise UnauthorizedError("invalid_token", "Токен недействителен")
+        return user, session, min(expiry, session.expires_at)
 
     async def refresh(self, refresh_token: str) -> TokenPair:
-        user_id = decode_token(refresh_token, "refresh", self._settings)
-        if await self._users.get_by_id(user_id) is None:
-            raise UnauthorizedError("invalid_token", "Токен недействителен")
-        return self._issue_tokens(user_id)
+        user, session, _ = await self._validate_token(refresh_token, "refresh", lock=True)
+        return self._issue_tokens(user.id, session)
+
+    async def authenticate_access(self, access_token: str) -> AuthenticatedUser:
+        user, session, expiry = await self._validate_token(access_token, "access")
+        return AuthenticatedUser(user.id, expiry, session.id)
+
+    async def logout(self, access_token: str) -> None:
+        user, session, _ = await self._validate_token(access_token, "access", lock=True)
+        await self._users.revoke_auth_session(session.id, datetime.now(UTC))
+        if self._events is not None:
+            self._events.add(SessionRevoked(user.id, session.id))
 
     async def authenticate_for_chat(self, access_token: str) -> AuthenticatedUser:
-        """Проверка при подключении WebSocket: токен, пользователь, заполненная анкета."""
-        user_id, expires_at = decode_token_claims(access_token, "access", self._settings)
-        user = await self._users.get_by_id(user_id)
-        if user is None:
-            raise UnauthorizedError("invalid_token", "Токен недействителен")
+        user, session, expiry = await self._validate_token(access_token, "access")
         if not user.survey_completed:
             raise ForbiddenError("survey_required", "Сначала заполни анкету")
-        return AuthenticatedUser(user_id=user.id, expires_at=expires_at)
+        return AuthenticatedUser(user.id, expiry, session.id)
 
     async def get_me(self, user_id: int) -> MeOut:
         user = await self._get_user(user_id)
         office = await self._get_office(user.office_id)
-        return self._to_me(user, office)
+        result = self._to_me(user, office)
+        if self._avatars is not None:
+            result.avatar = await self._avatars.current(user_id)
+        return result
 
     async def update_me(self, user_id: int, data: UpdateMeRequest) -> MeOut:
-        user = await self._get_user(user_id)
+        # Serialize with account deletion; refresh an authentication-loaded row.
+        user = await self._users.get_by_id_for_update(user_id)
+        if user is None:
+            raise NotFoundError("user_not_found", "Пользователь не найден")
         if data.office_id is not None:
             await self._get_office(data.office_id)
             user.office_id = data.office_id
@@ -104,9 +162,15 @@ class IdentityService:
             user.name = data.name.strip()
         if data.about is not None:
             user.about = data.about.strip() or None
+        for field in ("last_name", "position", "age", "show_age"):
+            if field in data.model_fields_set:
+                setattr(user, field, getattr(data, field))
         # изменения объекта попадут в БД при commit в get_session
         office = await self._get_office(user.office_id)
-        return self._to_me(user, office)
+        result = self._to_me(user, office)
+        if self._avatars is not None:
+            result.avatar = await self._avatars.current(user_id)
+        return result
 
     async def list_offices(self) -> list[OfficeOut]:
         return [OfficeOut.model_validate(o) for o in await self._offices.list_all()]
@@ -118,6 +182,14 @@ class IdentityService:
         if await self._users.get_by_id_for_update(user_id) is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
 
+    async def lock_active_users(self, user_ids: Sequence[int]) -> None:
+        # Always acquire users before Match rows and membership FK checks.
+        # NO KEY UPDATE serializes deletion but allows a legacy group ownership
+        # transfer to insert its successor's FK while we wait on the other user.
+        for user_id in sorted(set(user_ids)):
+            if await self._users.get_by_id_for_update(user_id, no_key_update=True) is None:
+                raise NotFoundError("user_not_found", "Пользователь не найден")
+
     async def mark_survey_completed(self, user_id: int) -> MeOut:
         user = await self._get_user(user_id)
         user.survey_completed = True
@@ -128,21 +200,31 @@ class IdentityService:
             return {}
         users = await self._users.list_by_ids(user_ids)
         offices = {office.id: office for office in await self._offices.list_all()}
-        return {user.id: (user.office_id, offices[user.office_id].city) for user in users}
+        return {
+            user.id: (user.office_id, offices[user.office_id].city)
+            for user in users
+            if user.office_id is not None
+        }
 
     async def get_public_profiles(self, user_ids: Sequence[int]) -> dict[int, PublicIdentityOut]:
         if not user_ids:
             return {}
         users = await self._users.list_by_ids(user_ids)
         offices = {office.id: office for office in await self._offices.list_all()}
+        avatars = await self._avatars.current_for_users(user_ids) if self._avatars else {}
         return {
             user.id: PublicIdentityOut(
+                avatar=avatars.get(user.id),
                 id=user.id,
                 name=user.name,
+                last_name=user.last_name,
+                position=user.position,
+                age=user.age if user.show_age else None,
                 about=user.about,
                 office=OfficeOut.model_validate(offices[user.office_id]),
             )
             for user in users
+            if user.office_id is not None
         }
 
     async def _get_user(self, user_id: int) -> User:
@@ -151,16 +233,42 @@ class IdentityService:
             raise NotFoundError("user_not_found", "Пользователь не найден")
         return user
 
-    async def _get_office(self, office_id: int) -> Office:
-        office = await self._offices.get_by_id(office_id)
+    async def _get_office(self, office_id: int | None) -> Office:
+        office = await self._offices.get_by_id(office_id) if office_id is not None else None
         if office is None:
             raise DomainValidationError("office_not_found", "Офис не найден")
         return office
 
-    def _issue_tokens(self, user_id: int) -> TokenPair:
+    async def _new_session(self, user_id: int) -> TokenPair:
+        # Serialize with deletion: a deleted user must never get a new session.
+        if await self._users.get_by_id_for_update(user_id) is None:
+            raise UnauthorizedError("invalid_token", "Токен недействителен")
+        session = await self._users.add_auth_session(
+            AuthSession(
+                id=uuid4(),
+                user_id=user_id,
+                expires_at=datetime.now(UTC)
+                + timedelta(days=self._settings.refresh_token_ttl_days),
+            )
+        )
+        return self._issue_tokens(user_id, session)
+
+    def _issue_tokens(self, user_id: int, session: AuthSession) -> TokenPair:
         return TokenPair(
-            access_token=create_token(user_id, "access", self._settings),
-            refresh_token=create_token(user_id, "refresh", self._settings),
+            access_token=create_token(
+                user_id,
+                "access",
+                self._settings,
+                session_id=session.id,
+                expires_at=session.expires_at,
+            ),
+            refresh_token=create_token(
+                user_id,
+                "refresh",
+                self._settings,
+                session_id=session.id,
+                expires_at=session.expires_at,
+            ),
         )
 
     @staticmethod
@@ -169,6 +277,10 @@ class IdentityService:
             id=user.id,
             email=user.email,
             name=user.name,
+            last_name=user.last_name,
+            position=user.position,
+            age=user.age,
+            show_age=bool(user.show_age),
             about=user.about,
             office=OfficeOut.model_validate(office),
             role=user.role,

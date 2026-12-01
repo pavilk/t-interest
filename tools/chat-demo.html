@@ -27,6 +27,12 @@
   form#send { display: flex; gap: 6px; padding: 12px; border-top: 1px solid #ddd; }
   #status { font-size: 13px; color: #777; margin: 8px 0; }
   #log { font: 12px monospace; color: #555; white-space: pre-wrap; max-height: 160px; overflow: auto; border-top: 1px solid #ddd; padding: 6px 12px; }
+  #avatar-controls { margin: 12px 0; min-width: 0; }
+  #avatar-controls button { margin-bottom: 6px; }
+  .avatar-photo { width: 64px; height: 64px; object-fit: cover; display: block; margin-bottom: 4px; }
+  #avatar-gallery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .avatar-card { width: 100%; border-top: 1px solid #ddd; padding-top: 8px; }
+  #avatar-status { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -38,6 +44,22 @@
     <button>Войти</button>
   </form>
   <div id="status">не подключено</div>
+  <fieldset id="avatar-controls" hidden disabled>
+    <legend>Аватар</legend>
+    <div id="avatar-current"></div>
+    <form id="avatar-upload">
+      <input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" required aria-label="Фото аватара">
+      <button>Загрузить и выбрать</button>
+    </form>
+    <button id="avatar-reset" type="button">Сбросить мой аватар</button>
+    <form id="avatar-browse">
+      <label for="avatar-user">Галерея пользователя (ID)</label>
+      <input id="avatar-user" type="number" min="1" step="1" required>
+      <button>Обновить</button>
+    </form>
+    <div id="avatar-status" role="status"></div>
+    <div id="avatar-gallery"></div>
+  </fieldset>
   <div id="chats"></div>
 </aside>
 <main>
@@ -55,16 +77,116 @@ function log(direction, data) {
 }
 
 async function http(method, path, body) {
+  const multipart = body instanceof FormData;
   const response = await fetch(api + "/api/v1" + path, {
     method,
-    headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
-    body: body && JSON.stringify(body),
+    headers: { ...(!multipart && { "Content-Type": "application/json" }), ...(token && { Authorization: "Bearer " + token }) },
+    body: multipart ? body : body && JSON.stringify(body),
   });
+  if (path.includes("avatar")) log("REST аватар", { method, path, status: response.status });
   if (response.status === 204) return null;
   const data = await response.json();
   if (!response.ok) throw new Error(`${response.status} ${data.error?.code}`);
   return data;
 }
+
+const avatarUrls = new Set();
+
+function clearAvatarImages() {
+  $("avatar-current").replaceChildren();
+  $("avatar-gallery").replaceChildren();
+  avatarUrls.forEach((url) => URL.revokeObjectURL(url));
+  avatarUrls.clear();
+}
+window.addEventListener("pagehide", clearAvatarImages);
+
+async function showAvatarPhoto(container, avatar) {
+  const response = await fetch(new URL(avatar.url, api), {
+    headers: { Authorization: "Bearer " + token },
+  });
+  if (!response.ok) throw new Error(`Фото #${avatar.id}: HTTP ${response.status}`);
+  const url = URL.createObjectURL(await response.blob());
+  avatarUrls.add(url);
+  const image = document.createElement("img");
+  image.className = "avatar-photo";
+  image.alt = `Аватар #${avatar.id}`;
+  image.src = url;
+  container.prepend(image);
+}
+
+async function refreshAvatars() {
+  const userId = Number($("avatar-user").value);
+  const [currentAvatar, gallery] = await Promise.all([
+    http("GET", "/me/avatar"), http("GET", `/users/${userId}/avatars`),
+  ]);
+  clearAvatarImages();
+  $("avatar-current").textContent = currentAvatar ? `Мой текущий: #${currentAvatar.id}` : "Мой аватар не установлен";
+  const photos = [gallery.current_avatar, ...gallery.previous_avatars].filter(Boolean);
+  $("avatar-gallery").textContent = photos.length ? "" : "Галерея пуста";
+  const images = [];
+  if (currentAvatar) images.push(showAvatarPhoto($("avatar-current"), currentAvatar));
+  for (const avatar of photos) {
+    const card = document.createElement("div");
+    card.className = "avatar-card";
+    card.textContent = `#${avatar.id}${avatar.id === gallery.current_avatar?.id ? " · текущий" : ""} · ${new Date(avatar.created_at).toLocaleString()}`;
+    if (userId === me) {
+      for (const [label, method, path, body] of [
+        ["Выбрать", "PUT", "/me/avatar", { avatar_id: avatar.id }],
+        ["Удалить", "DELETE", `/me/avatars/${avatar.id}`, undefined],
+      ]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.onclick = () => avatarAction(async () => {
+          await http(method, path, body);
+          await refreshAvatars();
+        });
+        card.append(button);
+      }
+    }
+    $("avatar-gallery").append(card);
+    images.push(showAvatarPhoto(card, avatar));
+  }
+  // Wait for every image before enabling another refresh and revoking its URLs.
+  const results = await Promise.allSettled(images);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
+async function avatarAction(work) {
+  $("avatar-controls").disabled = true;
+  $("avatar-status").textContent = "Загрузка…";
+  try {
+    await work();
+    $("avatar-status").textContent = "Готово";
+  } catch (error) {
+    $("avatar-status").textContent = error.message;
+  } finally {
+    $("avatar-controls").disabled = false;
+  }
+}
+
+$("avatar-upload").onsubmit = (event) => {
+  event.preventDefault();
+  const file = $("avatar-file").files[0];
+  if (!file) return;
+  avatarAction(async () => {
+    const body = new FormData();
+    body.append("file", file);
+    await http("POST", "/me/avatars", body);
+    $("avatar-file").value = "";
+    $("avatar-user").value = me;
+    await refreshAvatars();
+  });
+};
+$("avatar-reset").onclick = () => avatarAction(async () => {
+  await http("PUT", "/me/avatar", { avatar_id: null });
+  await refreshAvatars();
+});
+$("avatar-browse").onsubmit = (event) => {
+  event.preventDefault();
+  avatarAction(refreshAvatars);
+};
 
 async function loadChats() {
   const chats = await http("GET", "/chats");
@@ -152,6 +274,10 @@ $("login").onsubmit = async (event) => {
   api = $("api").value.replace(/\/$/, "");
   try {
     token = (await http("POST", "/auth/login", { email: $("email").value, password: $("password").value })).access_token;
+    me = (await http("GET", "/me")).id;
+    $("avatar-user").value = me;
+    $("avatar-controls").hidden = false;
+    await avatarAction(refreshAvatars);
     connect();
     await loadChats();
   } catch (error) {

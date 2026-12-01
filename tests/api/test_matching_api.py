@@ -4,9 +4,9 @@ import pytest
 from httpx import AsyncClient
 
 from app.core.config import Settings
-from app.core.security import create_token
 from app.models import User
 from tests.fakes.repositories import FakeChatRepository, FakeMatchRepository, FakeUserRepository
+from tests.tokens import create_access_token, create_token
 
 PATH = "/api/v1/recommendations/people"
 
@@ -15,6 +15,8 @@ PATH = "/api/v1/recommendations/people"
 def auth(users: FakeUserRepository, settings: Settings) -> dict[str, str]:
     users.items[1] = User(id=1, name="Первый", about=None, office_id=1, survey_completed=True)
     users.items[2] = User(id=2, name="Второй", about="Описание", office_id=1, survey_completed=True)
+    create_access_token(1, settings, users)
+    create_access_token(2, settings, users)
     return {"Authorization": f"Bearer {create_token(1, 'access', settings)}"}
 
 
@@ -48,7 +50,11 @@ async def test_public_response_and_empty_result(
         {
             "user": {
                 "id": 2,
+                "avatar": None,
                 "name": "Второй",
+                "last_name": None,
+                "position": None,
+                "age": None,
                 "about": "Описание",
                 "office": {"id": 1, "city": "Екатеринбург", "name": "Офис на Ленина"},
                 "interests": [],
@@ -123,7 +129,18 @@ async def test_openapi_matching(client: AsyncClient) -> None:
         "/InterestOut"
     )
     public = schema["components"]["schemas"]["PublicProfile"]["properties"]
-    assert set(public) == {"id", "name", "about", "office", "interests", "free_answers"}
+    assert set(public) == {
+        "id",
+        "name",
+        "last_name",
+        "position",
+        "age",
+        "about",
+        "office",
+        "interests",
+        "free_answers",
+        "avatar",
+    }
 
 
 async def test_like_and_skip_flow_creates_one_chat(

@@ -1,15 +1,19 @@
+from anyio import CapacityLimiter
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, chats, matching, me, survey, ws
+from app.api import auth, avatars, chats, matching, me, survey, ws
 from app.api.connections import ConnectionManager
 from app.api.errors import register_error_handlers
+from app.api.upload_limit import AvatarUploadLimit
 from app.core.config import CorsSettings
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Tinterest API", version="0.1.0")
     register_error_handlers(app)
+    app.state.password_change_slots = CapacityLimiter(2)
+    app.add_middleware(AvatarUploadLimit)
     origins = CorsSettings().origins
     if origins:
         # cookie не используются: токен идёт в заголовке Authorization
@@ -24,6 +28,7 @@ def create_app() -> FastAPI:
     api = APIRouter(prefix="/api/v1")
     api.include_router(auth.router)
     api.include_router(me.router)
+    api.include_router(avatars.router)
     api.include_router(survey.router)
     api.include_router(matching.router)
     api.include_router(chats.router)

@@ -71,6 +71,7 @@ class MatchingService:
     async def _validate_target(self, user_id: int, target_id: int) -> None:
         if user_id == target_id:
             raise DomainValidationError("cannot_match_self", "Нельзя создать пару с самим собой")
+        await self._identity.lock_active_users([user_id, target_id])
         if not await self._identity.has_completed_survey(target_id):
             raise ConflictError("target_survey_required", "Пользователь ещё не заполнил анкету")
 
@@ -101,10 +102,7 @@ class MatchingService:
         return [
             PersonRecommendationOut(
                 user=PublicProfile(
-                    id=users[candidate_id].id,
-                    name=users[candidate_id].name,
-                    about=users[candidate_id].about,
-                    office=users[candidate_id].office,
+                    **users[candidate_id].model_dump(),
                     interests=interests[candidate_id].interests,
                     free_answers=free_answers[candidate_id],
                 ),

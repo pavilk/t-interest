@@ -7,8 +7,10 @@
 
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Protocol
 
+from anyio import CapacityLimiter
 from fastapi import Depends
 from fastapi.requests import HTTPConnection
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -18,11 +20,13 @@ from app.core.config import Settings, get_settings
 from app.core.db import EventPublisher, get_event_publisher, get_outbox, get_session, session_scope
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.rate_limit import RateLimiter, TokenBucketLimiter
-from app.core.security import decode_token
+from app.core.security import decode_session_token
 from app.models import User
+from app.repositories.avatar import SqlAvatarRepository
 from app.repositories.chat import SqlChatRepository
 from app.repositories.interest import SqlInterestRepository
 from app.repositories.interfaces import (
+    AvatarRepository,
     ChatRepository,
     InterestRepository,
     MatchRepository,
@@ -34,16 +38,17 @@ from app.repositories.match import SqlMatchRepository
 from app.repositories.office import SqlOfficeRepository
 from app.repositories.survey import SqlSurveyRepository
 from app.repositories.user import SqlUserRepository
+from app.services.avatar import AvatarService
 from app.services.chat import ChatService
 from app.services.identity import AuthenticatedUser, IdentityService
 from app.services.matching import MatchingService
 from app.services.notifier import ChatEventSink
+from app.services.profile import ProfileService
 from app.services.survey import SurveyService
 
 # scope="function": commit в get_session выполняется до отправки ответа, а не после
 SessionDep = Annotated[AsyncSession, Depends(get_session, scope="function")]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
-
 
 # --- репозитории ---
 
@@ -64,8 +69,14 @@ UserRepositoryDep = Annotated[UserRepository, Depends(get_user_repository)]
 OfficeRepositoryDep = Annotated[OfficeRepository, Depends(get_office_repository)]
 ChatRepositoryDep = Annotated[ChatRepository, Depends(get_chat_repository)]
 
-
 # --- события и лимиты ---
+
+
+async def limit_password_changes(conn: HTTPConnection) -> AsyncIterator[None]:
+    """Route-level admission, entered before CurrentUser opens a DB transaction."""
+    limiter: CapacityLimiter = conn.app.state.password_change_slots
+    async with limiter:
+        yield
 
 
 def get_chat_events(session: SessionDep) -> ChatEventSink:
@@ -86,19 +97,39 @@ ChatEventsDep = Annotated[ChatEventSink, Depends(get_chat_events)]
 RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 
 
+def get_avatar_repository(session: SessionDep) -> AvatarRepository:
+    return SqlAvatarRepository(session)
+
+
+AvatarRepositoryDep = Annotated[AvatarRepository, Depends(get_avatar_repository)]
+
+
+def get_avatar_service(avatars: AvatarRepositoryDep, users: UserRepositoryDep) -> AvatarService:
+    return AvatarService(avatars, users)
+
+
+AvatarServiceDep = Annotated[AvatarService, Depends(get_avatar_service)]
+
 # --- сервисы ---
 
 
 def get_identity_service(
-    users: UserRepositoryDep, offices: OfficeRepositoryDep, settings: SettingsDep
+    users: UserRepositoryDep,
+    offices: OfficeRepositoryDep,
+    settings: SettingsDep,
+    avatars: AvatarServiceDep,
+    events: ChatEventsDep,
 ) -> IdentityService:
-    return IdentityService(users, offices, settings)
+    return IdentityService(users, offices, settings, avatars, events)
 
 
 def get_chat_service(
-    chats: ChatRepositoryDep, events: ChatEventsDep, limiter: RateLimiterDep
+    chats: ChatRepositoryDep,
+    events: ChatEventsDep,
+    limiter: RateLimiterDep,
+    avatars: AvatarServiceDep,
 ) -> ChatService:
-    return ChatService(chats, events, limiter)
+    return ChatService(chats, events, limiter, avatars)
 
 
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
@@ -126,6 +157,13 @@ def get_survey_service(
 SurveyServiceDep = Annotated[SurveyService, Depends(get_survey_service)]
 
 
+def get_profile_service(identity: IdentityServiceDep, survey: SurveyServiceDep) -> ProfileService:
+    return ProfileService(identity, survey)
+
+
+ProfileServiceDep = Annotated[ProfileService, Depends(get_profile_service)]
+
+
 def get_match_repository(session: SessionDep) -> MatchRepository:
     return SqlMatchRepository(session)
 
@@ -145,7 +183,6 @@ def get_matching_service(
 
 MatchingServiceDep = Annotated[MatchingService, Depends(get_matching_service)]
 
-
 # --- текущий пользователь ---
 
 _bearer = HTTPBearer(auto_error=False)
@@ -158,8 +195,17 @@ async def get_current_user(
 ) -> User:
     if credentials is None:
         raise UnauthorizedError("not_authenticated", "Нужна авторизация")
-    user = await users.get_by_id(decode_token(credentials.credentials, "access", settings))
-    if user is None:
+    user_id, _, sid = decode_session_token(credentials.credentials, "access", settings)
+    user = await users.get_by_id(user_id)
+    session = await users.get_auth_session(sid)
+    if (
+        session is None
+        or session.user_id != user_id
+        or session.revoked_at is not None
+        or session.expires_at <= datetime.now(UTC)
+    ):
+        raise UnauthorizedError("invalid_token", "Токен недействителен")
+    if user is None or user.is_deleted:
         raise UnauthorizedError("invalid_token", "Токен недействителен")
     return user
 
@@ -176,7 +222,6 @@ async def require_survey_completed(user: CurrentUser) -> User:
 
 SurveyCompletedUser = Annotated[User, Depends(require_survey_completed)]
 
-
 # --- WebSocket: сессия на каждый фрейм, а не на соединение ---
 
 
@@ -184,7 +229,6 @@ class ChatUnits(Protocol):
     """То, что нужно WS-эндпоинту. В API-тестах подменяется версией на фейках."""
 
     async def authenticate(self, access_token: str) -> AuthenticatedUser: ...
-
     def chat_service(self) -> AbstractAsyncContextManager[ChatService]: ...
 
 

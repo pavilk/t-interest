@@ -16,19 +16,42 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from app.models import AnswerOption, ChatType, Interest, Match, Office, Question, User, UserAnswer
+from app.models import (
+    AnswerOption,
+    AuthSession,
+    Avatar,
+    ChatType,
+    Interest,
+    Match,
+    Office,
+    Question,
+    User,
+    UserAnswer,
+)
 
 
 class UserRepository(Protocol):
     async def get_by_id(self, user_id: int) -> User | None: ...
 
-    async def get_by_id_for_update(self, user_id: int) -> User | None: ...
+    async def get_by_id_for_update(
+        self, user_id: int, *, no_key_update: bool = False
+    ) -> User | None: ...
 
     async def list_by_ids(self, user_ids: Sequence[int]) -> Sequence[User]: ...
 
     async def get_by_email(self, email: str) -> User | None: ...
 
     async def add(self, user: User) -> User: ...
+
+    async def add_auth_session(self, auth_session: AuthSession) -> AuthSession: ...
+
+    async def get_auth_session(self, session_id: UUID) -> AuthSession | None: ...
+
+    async def get_auth_session_for_update(self, session_id: UUID) -> AuthSession | None: ...
+
+    async def revoke_auth_session(self, session_id: UUID, revoked_at: datetime) -> None: ...
+
+    async def revoke_all_auth_sessions(self, user_id: int, revoked_at: datetime) -> None: ...
 
 
 class OfficeRepository(Protocol):
@@ -169,10 +192,19 @@ class ChatRepository(Protocol):
 
     async def message_in_chat(self, chat_id: int, message_id: int) -> bool: ...
 
-    async def advance_read(self, chat_id: int, user_id: int, message_id: int) -> int:
-        """Двигает last_read_message_id только вперёд и возвращает итоговое значение."""
+    async def advance_read(self, chat_id: int, user_id: int, message_id: int) -> int | None:
+        """Двигает курсор вперёд; None, если участник уже удалён."""
         ...
 
 
 # TODO: GroupRepository —
 # по образцу выше. Методы выводи из контрактов в .claude/plans/backend-architecture/ARCHITECTURE.md.
+
+
+class AvatarRepository(Protocol):
+    async def list_for_user(self, user_id: int) -> Sequence[Avatar]: ...
+    async def current_for_users(self, user_ids: Sequence[int]) -> Sequence[Avatar]: ...
+    async def get_image(self, avatar_id: int) -> bytes | None: ...
+    async def add(self, user_id: int, image: bytes) -> Avatar: ...
+    async def select(self, user_id: int, avatar_id: int | None) -> None: ...
+    async def delete(self, user_id: int, avatar_id: int) -> bool: ...

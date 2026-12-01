@@ -34,3 +34,7 @@ class UnauthorizedError(DomainError):
 
 class RateLimitedError(DomainError):
     """Слишком много действий за короткое время (→ 429)."""
+
+
+class PayloadTooLargeError(DomainError):
+    """Размер тела запроса превышает лимит (→ 413)."""

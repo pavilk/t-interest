@@ -10,6 +10,7 @@ from app.core.errors import (
     DomainValidationError,
     ForbiddenError,
     NotFoundError,
+    PayloadTooLargeError,
     RateLimitedError,
     UnauthorizedError,
 )
@@ -21,6 +22,7 @@ _STATUS_BY_ERROR: dict[type[DomainError], int] = {
     DomainValidationError: 422,
     UnauthorizedError: 401,
     RateLimitedError: 429,
+    PayloadTooLargeError: 413,
 }
 
 

@@ -8,14 +8,17 @@ auth_ok. Каждый send/read выполняется в своей сесси�
 import asyncio
 import logging
 import time
+from contextlib import suppress
 from typing import Any
 
+from anyio import CancelScope
 from fastapi import APIRouter, FastAPI, WebSocket
 from fastapi.openapi.utils import get_openapi
 from pydantic import TypeAdapter, ValidationError
 
 from app.api.connections import (
     CLOSE_FORBIDDEN,
+    CLOSE_INTERNAL_ERROR,
     CLOSE_NORMAL,
     CLOSE_TOO_BIG,
     CLOSE_UNAUTHORIZED,
@@ -63,23 +66,45 @@ async def chat_ws(websocket: WebSocket, units: ChatUnitsDep, settings: SettingsD
         await websocket.close(code=closed.code)
         return
 
-    conn = Connection(websocket, identity.user_id, settings.ws_send_queue_size)
+    conn = Connection(websocket, identity.user_id, settings.ws_send_queue_size, identity.session_id)
+    conn.access_token = websocket.state.access_token
+    writer: asyncio.Task[None] | None = None
+    reader: asyncio.Task[None] | None = None
+    failed = True
     manager.register(conn, settings.ws_max_connections_per_user)
-    manager.send_to(conn, AuthOkFrame(user_id=identity.user_id))
-    logger.info("ws connected: user_id=%s", conn.user_id)
-
-    writer = asyncio.create_task(conn.run_writer())
-    reader = asyncio.create_task(
-        _read_loop(conn, manager, units, settings, identity.expires_at.timestamp())
-    )
     try:
+        # Register first, then recheck. Cleanup covers this DB call as well.
+        try:
+            await units.authenticate(conn.access_token)
+        except UnauthorizedError, ForbiddenError:
+            conn.request_close(CLOSE_UNAUTHORIZED)
+        manager.send_to(conn, AuthOkFrame(user_id=identity.user_id))
+        logger.info("ws connected: user_id=%s", conn.user_id)
+
+        writer = asyncio.create_task(conn.run_writer())
+        reader = asyncio.create_task(
+            _read_loop(conn, manager, units, settings, identity.expires_at.timestamp())
+        )
         done, _ = await asyncio.wait({writer, reader}, return_when=asyncio.FIRST_COMPLETED)
-        if reader in done and conn.close_code is not None:
-            await writer  # писатель отправит close с нужным кодом
+        if reader in done:
+            reader.result()  # Propagate DB failures/cancellation instead of losing the task error.
+            if conn.close_code is not None:
+                await writer  # писатель отправит close с нужным кодом
+        failed = False
     finally:
-        reader.cancel()
-        writer.cancel()
+        # Remove registration before awaiting: cancellation cannot leave a stale slot.
         manager.unregister(conn)
+        if failed:
+            conn.request_close(CLOSE_INTERNAL_ERROR)
+        tasks = [task for task in (reader, writer) if task is not None]
+        for task in tasks:
+            task.cancel()
+        # ASGI cancellation scopes must not interrupt cleanup a second time.
+        with CancelScope(shield=True):
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if failed:
+                with suppress(Exception):  # The peer may have already disconnected.
+                    await websocket.close(code=conn.close_code or CLOSE_INTERNAL_ERROR)
         logger.info("ws disconnected: user_id=%s code=%s", conn.user_id, conn.close_code)
 
 
@@ -100,7 +125,9 @@ async def _authenticate(
     if not isinstance(frame, AuthFrame):
         raise _Closed(CLOSE_UNAUTHORIZED)
     try:
-        return await units.authenticate(frame.token)
+        identity = await units.authenticate(frame.token)
+        websocket.state.access_token = frame.token
+        return identity
     except UnauthorizedError:
         raise _Closed(CLOSE_UNAUTHORIZED) from None
     except ForbiddenError:
@@ -134,7 +161,13 @@ async def _read_loop(
         if text is not None and len(text) > MAX_FRAME_CHARS:
             conn.request_close(CLOSE_TOO_BIG)
             return
-        await _handle(conn, manager, units, text)
+        try:
+            await units.authenticate(conn.access_token)
+        except UnauthorizedError, ForbiddenError:
+            conn.request_close(CLOSE_UNAUTHORIZED)
+            return
+        if conn.close_code is None:
+            await _handle(conn, manager, units, text)
 
 
 async def _handle(

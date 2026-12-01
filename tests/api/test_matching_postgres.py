@@ -7,12 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core import db
 from app.core.config import Settings, get_settings
-from app.core.security import create_token
 from app.main import create_app
 from app.models import Match, MatchStatus, Office, User, UserInterest
 from app.schemas.user import PublicIdentityOut
 from app.services.identity import IdentityService
 from seeds.__main__ import seed
+from tests.tokens import create_token
 
 pytestmark = pytest.mark.postgres
 PATH = "/api/v1/recommendations/people"
