@@ -111,9 +111,9 @@ async def test_onboarding_recommendations_profile_changes_and_pair(
                 "option_ids": [next(o["id"] for o in q["options"] if o["text"] == label)],
             }
 
-        sport = choice("v2_directions", "Спорт")
-        answers = [sport, choice("v2_sport", "Бег")]
-        text_question = survey["v2_about"]
+        sport = choice("v3_directions", "Спорт и активный отдых")
+        answers = [sport, choice("v3_sport", "Бег")]
+        text_question = survey["v3_about"]
         for headers in auth:
             response = await client.put(
                 "/api/v1/survey/answers",
@@ -146,26 +146,33 @@ async def test_onboarding_recommendations_profile_changes_and_pair(
         result = (await client.get(PATH, headers=auth[0])).json()
         assert result[0]["score"] == 1.25 and result[0]["same_office"] is False
         response = await client.put(
-            "/api/v1/survey/answers", headers=auth[1], json=[sport, choice("v2_sport", "Футбол")]
+            "/api/v1/survey/answers", headers=auth[1], json=[sport, choice("v3_sport", "Футбол")]
         )
         assert response.status_code == 200
         (row,) = (await client.get(PATH, headers=auth[0])).json()
         assert row["score"] == 0.25
         assert row["common_interests"] == []
-        assert [c["name"] for c in row["common_categories"]] == ["Спорт"]
+        assert [c["name"] for c in row["common_categories"]] == ["Спорт и активный отдых"]
 
         changed = [
             sport,
-            choice("v2_sport", "Другое"),
-            {"question_id": survey["v2_sport_other"]["id"], "text_value": "Скалолазание"},
+            choice("v3_sport", "Другое"),
+            {"question_id": survey["v3_sport_other"]["id"], "text_value": "Скалолазание"},
         ]
         response = await client.put("/api/v1/survey/answers", headers=auth[1], json=changed)
         assert response.status_code == 200
         (row,) = (await client.get(PATH, headers=auth[0])).json()
         assert row["score"] == 0.25
         assert row["user"]["interests"] == []
-        assert [c["name"] for c in row["common_categories"]] == ["Спорт"]
-        technology = [choice("v2_directions", "Технологии")]
+        assert [c["name"] for c in row["common_categories"]] == ["Спорт и активный отдых"]
+        technology = [
+            choice("v3_directions", "Технологии и IT"),
+            choice("v3_technology", "Другое"),
+            {
+                "question_id": survey["v3_technology_other"]["id"],
+                "text_value": "Вымышленный интерес",
+            },
+        ]
         response = await client.put("/api/v1/survey/answers", headers=auth[1], json=technology)
         assert response.status_code == 200
         assert (await client.get(PATH, headers=auth[0])).json() == []
@@ -173,7 +180,7 @@ async def test_onboarding_recommendations_profile_changes_and_pair(
         assert response.status_code == 200
         (row,) = (await client.get(PATH, headers=auth[0])).json()
         assert row["score"] == 0.25
-        assert [c["name"] for c in row["common_categories"]] == ["Технологии"]
+        assert [c["name"] for c in row["common_categories"]] == ["Технологии и IT"]
         async with pg_factory() as session:
             assert await session.scalar(select(func.count()).select_from(Match)) == 0
         response = await client.post(f"/api/v1/matches/{ids[1]}/like", headers=auth[0])

@@ -1,6 +1,6 @@
 import pytest
 from alembic.config import Config
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 
 from alembic import command
 from app.models import User
@@ -40,7 +40,8 @@ async def test_account_migration_roundtrip_and_tombstone_guard(pg_factory):
 
         with pytest.raises(RuntimeError, match="restore a backup"):
             await connection.run_sync(guarded_downgrade)
-        assert (await session.get(User, 1)).is_deleted
+        # Earlier revisions in the downgrade chain have removed optional profile columns.
+        assert await session.scalar(select(User.is_deleted).where(User.id == 1)) is True
 
 
 async def test_migration_recovers_existing_group_join_dates(pg_factory):

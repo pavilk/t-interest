@@ -5,7 +5,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from alembic import command
 from app.models import AnswerOption, Interest, Question, User, UserAnswer, UserInterest
-from seeds.__main__ import seed
 
 pytestmark = pytest.mark.postgres
 
@@ -21,8 +20,19 @@ async def migrate(session: AsyncSession, target: str, *, down: bool = False) -> 
     await connection.run_sync(run)
 
 
-async def test_fresh_catalogue_and_seed_are_consistent(pg_factory):
+@pytest.fixture
+async def v2_factory(pg_factory):
+    # Historical v2 migration tests intentionally run against the last v2 revision.
     async with pg_factory.begin() as session:
+        await migrate(session, "a739f6d21c08", down=True)
+        await session.execute(
+            text("INSERT INTO offices(id,city,name) VALUES(1,'Вымышленный город','Fixture')")
+        )
+    return pg_factory
+
+
+async def test_frozen_v2_catalogue_is_consistent(v2_factory):
+    async with v2_factory.begin() as session:
         questions = list((await session.scalars(select(Question).order_by(Question.order))).all())
         assert len(questions) == 10
         assert len({q.code for q in questions}) == 10
@@ -47,16 +57,11 @@ async def test_fresh_catalogue_and_seed_are_consistent(pg_factory):
             "Технологии",
             "Другое",
         ]
-        before = [(q.id, q.code, q.show_if_option_id) for q in questions]
-        await seed(session)
-        await seed(session)
-        after = list((await session.scalars(select(Question).order_by(Question.order))).all())
-        assert [(q.id, q.code, q.show_if_option_id) for q in after] == before
         assert len((await session.scalars(select(Interest))).all()) == 20
 
 
-async def test_category_links_upgrade_and_rollback_preserve_existing_answers(pg_factory):
-    async with pg_factory.begin() as session:
+async def test_category_links_upgrade_and_rollback_preserve_existing_answers(v2_factory):
+    async with v2_factory.begin() as session:
         await migrate(session, "b762e95c1a83", down=True)
         await session.execute(text("INSERT INTO offices(id,city,name) VALUES(50,'Test','Test')"))
         await session.execute(
@@ -79,7 +84,7 @@ async def test_category_links_upgrade_and_rollback_preserve_existing_answers(pg_
             WHERE a.id=:answer_id
         """)
         for _ in range(2):
-            await migrate(session, "head")
+            await migrate(session, "a739f6d21c08")
             assert await session.scalar(selected_category, {"answer_id": answer_id}) == "Технологии"
             assert (
                 await session.scalar(
@@ -102,8 +107,8 @@ async def test_category_links_upgrade_and_rollback_preserve_existing_answers(pg_
             )
 
 
-async def test_upgrade_preserves_legacy_answers_and_completion(pg_factory):
-    async with pg_factory.begin() as session:
+async def test_upgrade_preserves_legacy_answers_and_completion(v2_factory):
+    async with v2_factory.begin() as session:
         await migrate(session, "5f3ad79d9033", down=True)
         await session.execute(
             text("""
@@ -142,8 +147,8 @@ async def test_upgrade_preserves_legacy_answers_and_completion(pg_factory):
         """)
         )
         await session.execute(text("INSERT INTO user_interests VALUES(50,101)"))
-        await migrate(session, "head")
-    async with pg_factory.begin() as session:
+        await migrate(session, "a739f6d21c08")
+    async with v2_factory.begin() as session:
         assert (await session.get(User, 50)).survey_completed is True
         assert len((await session.scalars(select(UserAnswer))).all()) == 1
         assert (await session.scalars(select(UserInterest))).all() == []
@@ -163,12 +168,11 @@ async def test_upgrade_preserves_legacy_answers_and_completion(pg_factory):
         assert (
             await session.execute(text("SELECT interest_id FROM user_interests"))
         ).scalar() == 101
-        await migrate(session, "head")
+        await migrate(session, "a739f6d21c08")
 
 
-async def test_downgrade_refuses_to_delete_v2_answers(pg_factory):
-    async with pg_factory.begin() as session:
-        await seed(session)
+async def test_downgrade_refuses_to_delete_v2_answers(v2_factory):
+    async with v2_factory.begin() as session:
         office = (await session.execute(text("SELECT id FROM offices LIMIT 1"))).scalar_one()
         user = User(email="new@example.com", name="New", password_hash="unused", office_id=office)
         session.add(user)
@@ -177,15 +181,15 @@ async def test_downgrade_refuses_to_delete_v2_answers(pg_factory):
             await session.scalars(select(Question).where(Question.code == "v2_about"))
         ).one()
         session.add(UserAnswer(user_id=user.id, question_id=question.id, text_value="Keep me"))
-    async with pg_factory.begin() as session:
+    async with v2_factory.begin() as session:
         with pytest.raises(RuntimeError, match="restore a backup"):
             await migrate(session, "5f3ad79d9033", down=True)
-    async with pg_factory() as session:
+    async with v2_factory() as session:
         assert (await session.scalars(select(UserAnswer.text_value))).one() == "Keep me"
 
 
-async def test_unexpected_active_question_aborts_upgrade(pg_factory):
-    async with pg_factory.begin() as session:
+async def test_unexpected_active_question_aborts_upgrade(v2_factory):
+    async with v2_factory.begin() as session:
         await migrate(session, "5f3ad79d9033", down=True)
         await session.execute(
             text("""
@@ -193,21 +197,20 @@ async def test_unexpected_active_question_aborts_upgrade(pg_factory):
         """)
         )
     with pytest.raises(RuntimeError, match="Unexpected"):
-        async with pg_factory.begin() as session:
-            await migrate(session, "head")
-    async with pg_factory() as session:
+        async with v2_factory.begin() as session:
+            await migrate(session, "a739f6d21c08")
+    async with v2_factory() as session:
         assert (await session.execute(text("SELECT text FROM questions"))).scalar_one() == "Custom"
 
 
 @pytest.mark.parametrize("usage", ["changed_configuration", "group"])
-async def test_downgrade_protects_changed_catalogue_and_groups(pg_factory, usage):
-    async with pg_factory.begin() as session:
+async def test_downgrade_protects_changed_catalogue_and_groups(v2_factory, usage):
+    async with v2_factory.begin() as session:
         if usage == "changed_configuration":
             await session.execute(
                 text("UPDATE questions SET is_active=false WHERE code='v2_about'")
             )
         else:
-            await seed(session)
             user = User(
                 email="owner@example.com", name="Owner", password_hash="unused", office_id=1
             )
@@ -223,16 +226,16 @@ async def test_downgrade_protects_changed_catalogue_and_groups(pg_factory, usage
             """),
                 {"interest": leaf.id, "user": user.id},
             )
-    async with pg_factory.begin() as session:
+    async with v2_factory.begin() as session:
         with pytest.raises(RuntimeError, match="restore a backup"):
             await migrate(session, "5f3ad79d9033", down=True)
-    async with pg_factory() as session:
+    async with v2_factory() as session:
         assert len((await session.scalars(select(Question))).all()) == 10
 
 
 @pytest.mark.parametrize("conflict", ["duplicate_art", "unapproved_interest"])
-async def test_interest_conflict_rolls_back_catalogue_upgrade(pg_factory, conflict):
-    async with pg_factory.begin() as session:
+async def test_interest_conflict_rolls_back_catalogue_upgrade(v2_factory, conflict):
+    async with v2_factory.begin() as session:
         await migrate(session, "5f3ad79d9033", down=True)
         if conflict == "duplicate_art":
             await session.execute(
@@ -246,14 +249,14 @@ async def test_interest_conflict_rolls_back_catalogue_upgrade(pg_factory, confli
                 text("INSERT INTO interests(name,is_approved) VALUES('Спорт',false)")
             )
     with pytest.raises(RuntimeError, match="Unexpected"):
-        async with pg_factory.begin() as session:
-            await migrate(session, "head")
-    async with pg_factory() as session:
+        async with v2_factory.begin() as session:
+            await migrate(session, "a739f6d21c08")
+    async with v2_factory() as session:
         assert (await session.execute(text("SELECT count(*) FROM questions"))).scalar_one() == 0
 
 
-async def test_downgrade_preserves_legacy_question_changed_after_upgrade(pg_factory):
-    async with pg_factory.begin() as session:
+async def test_downgrade_preserves_legacy_question_changed_after_upgrade(v2_factory):
+    async with v2_factory.begin() as session:
         await migrate(session, "5f3ad79d9033", down=True)
         legacy_id = (
             await session.execute(
@@ -263,14 +266,14 @@ async def test_downgrade_preserves_legacy_question_changed_after_upgrade(pg_fact
         """)
             )
         ).scalar_one()
-        await migrate(session, "head")
+        await migrate(session, "a739f6d21c08")
         await session.execute(
             text("UPDATE questions SET is_active=true WHERE id=:id"), {"id": legacy_id}
         )
-    async with pg_factory.begin() as session:
+    async with v2_factory.begin() as session:
         with pytest.raises(RuntimeError, match="restore a backup"):
             await migrate(session, "91d04c247b51", down=True)
-    async with pg_factory() as session:
+    async with v2_factory() as session:
         assert (
             await session.execute(
                 text("SELECT is_active FROM questions WHERE id=:id"), {"id": legacy_id}

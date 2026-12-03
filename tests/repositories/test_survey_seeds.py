@@ -25,7 +25,9 @@ async def test_seeds_repeat_without_duplicates_or_reactivation(
         await seed(session)
     async with pg_factory.begin() as session:
         before = await snapshot(session)
-        question = await session.scalar(select(Question).order_by(Question.id))
+        question = await session.scalar(
+            select(Question).where(Question.is_active).order_by(Question.id)
+        )
         assert question is not None
         question.is_active = False
         question_id = question.id
@@ -35,5 +37,5 @@ async def test_seeds_repeat_without_duplicates_or_reactivation(
         assert await snapshot(session) == before
         question = await session.get(Question, question_id)
         assert question is not None and not question.is_active
-        assert len(before["questions"]) == 10
-        assert len(before["interests"]) == 20
+        assert len(before["questions"]) == 46  # archived v2 + current v3
+        assert len(before["interests"]) == 183  # catalogue + archived Клуб/Бар
