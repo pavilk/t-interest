@@ -24,7 +24,7 @@ def _approved_user_categories() -> Subquery:
         )
         .join(Interest, Interest.id == AnswerOption.category_interest_id)
         .where(
-            Question.code == "v2_directions",
+            Question.code.in_(("v2_directions", "v3_directions")),
             Question.is_active,
             Interest.is_approved,
             Interest.parent_id.is_(None),

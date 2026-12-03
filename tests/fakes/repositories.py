@@ -138,7 +138,11 @@ class FakeSurveyRepository:
         self, user_ids: Sequence[int]
     ) -> dict[int, list[Interest]]:
         selected = await self.interests.get_user_interest_ids(user_ids)
-        active = {q.id for q in self.questions if q.is_active and q.code == "v2_directions"}
+        active = {
+            q.id
+            for q in self.questions
+            if q.is_active and q.code in ("v2_directions", "v3_directions")
+        }
         options = {o.id: o for o in self.options if o.question_id in active}
         for answer in self.answers:
             if answer.user_id not in selected or answer.option_id not in options:

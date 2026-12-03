@@ -12,6 +12,27 @@ from app.services.avatar import AvatarService
 pytestmark = pytest.mark.postgres
 
 
+@pytest.fixture
+async def avatar_migration_data(pg_factory):
+    from alembic.config import Config
+
+    from alembic import command
+    from tests.postgres import populate
+
+    async with pg_factory.begin() as session:
+        connection = await session.connection()
+
+        def prepare(sync_connection):
+            config = Config("alembic.ini")
+            config.attributes["connection"] = sync_connection
+            command.downgrade(config, "a739f6d21c08")
+
+        await connection.run_sync(prepare)
+    # populate intentionally replaces the survey and removes its migration journal.
+    await populate(pg_factory)
+    return pg_factory
+
+
 async def test_avatar_storage_concurrency_and_rollback(pg_data):
     async def upload():
         async with pg_data.begin() as session:
@@ -42,16 +63,16 @@ async def test_avatar_storage_concurrency_and_rollback(pg_data):
         assert not any(row.is_current for row in rows)
 
 
-async def test_avatar_migration_protects_photos_and_metadata_is_deferred(pg_data):
+async def test_avatar_migration_protects_photos_and_metadata_is_deferred(avatar_migration_data):
     from alembic.config import Config
     from sqlalchemy import inspect
 
     from alembic import command
 
-    async with pg_data.begin() as session:
+    async with avatar_migration_data.begin() as session:
         service = AvatarService(SqlAvatarRepository(session), SqlUserRepository(session))
         avatar = await service.upload(1, b"processed-image")
-    async with pg_data.begin() as session:
+    async with avatar_migration_data.begin() as session:
         repo = SqlAvatarRepository(session)
         rows = await repo.list_for_user(1)
         assert "image" in inspect(rows[0]).unloaded
@@ -67,7 +88,7 @@ async def test_avatar_migration_protects_photos_and_metadata_is_deferred(pg_data
         assert await repo.get_image(avatar.id) == b"processed-image"
 
 
-async def test_downgrade_waits_for_upload_before_checking_for_photos(pg_data):
+async def test_downgrade_waits_for_upload_before_checking_for_photos(avatar_migration_data):
     from contextlib import suppress
 
     from alembic.config import Config
@@ -75,7 +96,7 @@ async def test_downgrade_waits_for_upload_before_checking_for_photos(pg_data):
 
     from alembic import command
 
-    async with pg_data() as uploading, pg_data() as observer:
+    async with avatar_migration_data() as uploading, avatar_migration_data() as observer:
         service = AvatarService(SqlAvatarRepository(uploading), SqlUserRepository(uploading))
         avatar = await service.upload(1, b"processed-image")
         started = asyncio.Event()
@@ -83,7 +104,7 @@ async def test_downgrade_waits_for_upload_before_checking_for_photos(pg_data):
 
         async def downgrade():
             nonlocal downgrade_pid
-            async with pg_data.begin() as session:
+            async with avatar_migration_data.begin() as session:
                 downgrade_pid = await session.scalar(text("SELECT pg_backend_pid()"))
                 connection = await session.connection()
                 started.set()

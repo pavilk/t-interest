@@ -38,7 +38,7 @@ async def seed(session: AsyncSession) -> None:
                 label,
                 option_order,
                 interests[interest] if interest else None,
-                category_interest_id=categories.get(label) if code == "v2_directions" else None,
+                category_interest_id=categories.get(label) if code == "v3_directions" else None,
             )
             option_ids[(code, label)] = option.id
 
