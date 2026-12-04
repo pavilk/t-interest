@@ -87,6 +87,20 @@ async def test_send_message_strips_text_and_publishes_to_all_members(
     assert chats.locked == [direct]
 
 
+async def test_send_rechecks_membership_after_waiting_for_chat_lock(
+    service, chats, events, direct, monkeypatch
+):
+    async def leave_while_waiting(chat_id):
+        del chats.members[(chat_id, ANYA)]
+
+    monkeypatch.setattr(chats, "lock_chat", leave_while_waiting)
+    with pytest.raises(NotFoundError) as error:
+        await service.send_message(ANYA, direct, "Too late", None)
+    assert error.value.code == "chat_not_found"
+    assert len(chats.messages) == 1  # only the original system greeting
+    assert events.events == []
+
+
 @pytest.mark.parametrize(
     ("text", "code"), [("   ", "message_empty"), ("я" * 4001, "message_too_long")]
 )

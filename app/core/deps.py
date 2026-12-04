@@ -24,10 +24,12 @@ from app.core.security import decode_session_token
 from app.models import User
 from app.repositories.avatar import SqlAvatarRepository
 from app.repositories.chat import SqlChatRepository
+from app.repositories.group import SqlGroupRepository
 from app.repositories.interest import SqlInterestRepository
 from app.repositories.interfaces import (
     AvatarRepository,
     ChatRepository,
+    GroupRepository,
     InterestRepository,
     MatchRepository,
     OfficeRepository,
@@ -40,6 +42,7 @@ from app.repositories.survey import SqlSurveyRepository
 from app.repositories.user import SqlUserRepository
 from app.services.avatar import AvatarService
 from app.services.chat import ChatService
+from app.services.groups import GroupService
 from app.services.identity import AuthenticatedUser, IdentityService
 from app.services.matching import MatchingService
 from app.services.notifier import ChatEventSink
@@ -155,6 +158,26 @@ def get_survey_service(
 
 
 SurveyServiceDep = Annotated[SurveyService, Depends(get_survey_service)]
+
+
+def get_group_repository(session: SessionDep) -> GroupRepository:
+    return SqlGroupRepository(session)
+
+
+GroupRepositoryDep = Annotated[GroupRepository, Depends(get_group_repository)]
+
+
+def get_group_service(
+    groups: GroupRepositoryDep,
+    interests: InterestRepositoryDep,
+    users: UserRepositoryDep,
+    chats: ChatServiceDep,
+    survey: SurveyServiceDep,
+) -> GroupService:
+    return GroupService(groups, interests, users, chats, survey)
+
+
+GroupServiceDep = Annotated[GroupService, Depends(get_group_service)]
 
 
 def get_profile_service(identity: IdentityServiceDep, survey: SurveyServiceDep) -> ProfileService:

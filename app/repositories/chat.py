@@ -1,13 +1,14 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, and_, delete, exists, func, select, true, update
+from sqlalchemy import Select, and_, delete, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.models import Chat, ChatMember, ChatType, Group, Message, User
+from app.models import Chat, ChatMember, ChatType, Group, GroupStatus, Message, User
 from app.repositories.interfaces import ChatSummaryView, MessageView, UserBriefView
 
 
@@ -33,7 +34,18 @@ class SqlChatRepository:
         return [_to_summary(row) for row in rows]
 
     async def is_member(self, chat_id: int, user_id: int) -> bool:
-        query = select(exists().where(ChatMember.chat_id == chat_id, ChatMember.user_id == user_id))
+        query = select(
+            exists(
+                select(ChatMember.chat_id)
+                .join(Chat, Chat.id == ChatMember.chat_id)
+                .outerjoin(Group, Group.id == Chat.group_id)
+                .where(
+                    ChatMember.chat_id == chat_id,
+                    ChatMember.user_id == user_id,
+                    or_(Chat.type == ChatType.DIRECT, Group.status == GroupStatus.APPROVED),
+                )
+            )
+        )
         return bool(await self._session.scalar(query))
 
     async def list_member_ids(self, chat_id: int) -> Sequence[int]:
@@ -77,14 +89,23 @@ class SqlChatRepository:
     async def get_group_chat_id(self, group_id: int) -> int | None:
         return await self._session.scalar(select(Chat.id).where(Chat.group_id == group_id))
 
-    async def add_members(self, chat_id: int, user_ids: Sequence[int]) -> Sequence[int]:
+    async def add_members(
+        self,
+        chat_id: int,
+        user_ids: Sequence[int],
+        *,
+        joined_at: Mapping[int, datetime] | None = None,
+    ) -> Sequence[int]:
         if not user_ids:
             return []
+        values: list[dict[str, Any]] = []
+        for user_id in user_ids:
+            item: dict[str, Any] = {"chat_id": chat_id, "user_id": user_id}
+            if joined_at is not None:
+                item["joined_at"] = joined_at.get(user_id, func.now())
+            values.append(item)
         added = await self._session.scalars(
-            insert(ChatMember)
-            .values([{"chat_id": chat_id, "user_id": u} for u in user_ids])
-            .on_conflict_do_nothing()
-            .returning(ChatMember.user_id)
+            insert(ChatMember).values(values).on_conflict_do_nothing().returning(ChatMember.user_id)
         )
         return sorted(added)
 
@@ -238,7 +259,10 @@ class SqlChatRepository:
             )
             .outerjoin(peer, peer.id == peer_member.user_id)
             .outerjoin(Group, Group.id == Chat.group_id)
-            .where(me.user_id == user_id)
+            .where(
+                me.user_id == user_id,
+                or_(Chat.type == ChatType.DIRECT, Group.status == GroupStatus.APPROVED),
+            )
             .order_by(func.coalesce(last.c.created_at, Chat.created_at).desc(), Chat.id.desc())
         )
 

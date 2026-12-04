@@ -10,7 +10,7 @@
 - возвращает модели или простые значения, не Pydantic-схемы.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -21,6 +21,10 @@ from app.models import (
     AuthSession,
     Avatar,
     ChatType,
+    Group,
+    GroupMember,
+    GroupMemberRole,
+    GroupStatus,
     Interest,
     Match,
     Office,
@@ -88,6 +92,14 @@ class SurveyRepository(Protocol):
 
 
 class InterestRepository(Protocol):
+    async def get(self, interest_id: int, *, for_update: bool = False) -> Interest | None: ...
+
+    async def find(
+        self, name: str, parent_id: int | None, *, for_update: bool = False
+    ) -> Interest | None: ...
+
+    async def add_pending(self, name: str, parent_id: int | None) -> Interest: ...
+
     async def list_approved(self) -> Sequence[Interest]: ...
 
     async def replace_user_interests(self, user_id: int, interest_ids: set[int]) -> None: ...
@@ -158,7 +170,13 @@ class ChatRepository(Protocol):
 
     async def get_group_chat_id(self, group_id: int) -> int | None: ...
 
-    async def add_members(self, chat_id: int, user_ids: Sequence[int]) -> Sequence[int]:
+    async def add_members(
+        self,
+        chat_id: int,
+        user_ids: Sequence[int],
+        *,
+        joined_at: Mapping[int, datetime] | None = None,
+    ) -> Sequence[int]:
         """Возвращает только реально добавленных: уже состоящие пропускаются."""
         ...
 
@@ -197,8 +215,51 @@ class ChatRepository(Protocol):
         ...
 
 
-# TODO: GroupRepository —
-# по образцу выше. Методы выводи из контрактов в .claude/plans/backend-architecture/ARCHITECTURE.md.
+@dataclass(frozen=True)
+class GroupCardDetailsView:
+    interest: Interest
+    members_count: int
+    is_member: bool
+
+
+class GroupRepository(Protocol):
+    async def membership_user_ids(self, group_id: int) -> Sequence[int]: ...
+
+    async def reconcile_approval_members(
+        self, group_id: int, author_id: int, active_ids: Sequence[int]
+    ) -> dict[int, datetime]: ...
+
+    async def lock_membership_users(self, user_ids: Sequence[int]) -> None: ...
+
+    async def get(self, group_id: int, *, for_update: bool = False) -> Group | None: ...
+
+    async def add(self, group: Group) -> Group: ...
+
+    async def get_active_by_interest(self, interest_id: int) -> Group | None: ...
+
+    async def latest_request(self, interest_id: int) -> Group | None: ...
+
+    async def member(self, group_id: int, user_id: int) -> GroupMember | None: ...
+
+    async def add_member(self, group_id: int, user_id: int, role: GroupMemberRole) -> None: ...
+
+    async def remove_member(self, group_id: int, user_id: int) -> None: ...
+
+    async def has_owner(self, group_id: int) -> bool: ...
+
+    async def card_details(
+        self, group_ids: Sequence[int], user_id: int
+    ) -> dict[int, GroupCardDetailsView]: ...
+
+    async def count_members(self, group_id: int) -> int: ...
+
+    async def list_moderation(
+        self, status: GroupStatus, limit: int, before_id: int | None
+    ) -> Sequence[Group]: ...
+
+    async def recommend(
+        self, user_id: int, interest_ids: set[int], category_ids: set[int], limit: int
+    ) -> Sequence[Group]: ...
 
 
 class AvatarRepository(Protocol):

@@ -118,6 +118,7 @@ async def test_v3_locks_allow_authenticated_reader_to_finish(pg_factory):
 @pytest.mark.parametrize("change", ["archived_option", "active_question"])
 async def test_v3_downgrade_rejects_catalogue_additions(pg_factory, change):
     async with pg_factory.begin() as session:
+        previous_revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
         if change == "archived_option":
             await session.execute(
                 text("""
@@ -137,7 +138,8 @@ async def test_v3_downgrade_rejects_catalogue_additions(pg_factory, change):
             await migrate(session, OLD_HEAD, down=True)
     async with pg_factory() as session:
         assert (
-            await session.scalar(text("SELECT version_num FROM alembic_version")) == "4ea6b079d213"
+            await session.scalar(text("SELECT version_num FROM alembic_version"))
+            == previous_revision
         )
 
 
