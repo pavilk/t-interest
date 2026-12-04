@@ -33,11 +33,13 @@ from app.repositories.interfaces import (
     InterestRepository,
     MatchRepository,
     OfficeRepository,
+    SearchRepository,
     SurveyRepository,
     UserRepository,
 )
 from app.repositories.match import SqlMatchRepository
 from app.repositories.office import SqlOfficeRepository
+from app.repositories.search import SqlSearchRepository
 from app.repositories.survey import SqlSurveyRepository
 from app.repositories.user import SqlUserRepository
 from app.services.avatar import AvatarService
@@ -47,6 +49,7 @@ from app.services.identity import AuthenticatedUser, IdentityService
 from app.services.matching import MatchingService
 from app.services.notifier import ChatEventSink
 from app.services.profile import ProfileService
+from app.services.search import SearchService
 from app.services.survey import SurveyService
 
 # scope="function": commit в get_session выполняется до отправки ответа, а не после
@@ -178,6 +181,22 @@ def get_group_service(
 
 
 GroupServiceDep = Annotated[GroupService, Depends(get_group_service)]
+
+
+def get_search_repository(session: SessionDep) -> SearchRepository:
+    return SqlSearchRepository(session)
+
+
+SearchRepositoryDep = Annotated[SearchRepository, Depends(get_search_repository)]
+
+
+def get_search_service(
+    search: SearchRepositoryDep, identity: IdentityServiceDep, groups: GroupServiceDep
+) -> SearchService:
+    return SearchService(search, identity, groups)
+
+
+SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
 
 
 def get_profile_service(identity: IdentityServiceDep, survey: SurveyServiceDep) -> ProfileService:

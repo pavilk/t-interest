@@ -59,7 +59,7 @@ class GroupService:
             is_member=await self._groups.member(group.id, user_id) is not None,
         )
 
-    async def _cards(self, groups: Sequence[Group], user_id: int) -> list[GroupOut]:
+    async def get_cards(self, groups: Sequence[Group], user_id: int) -> list[GroupOut]:
         details = await self._groups.card_details([group.id for group in groups], user_id)
         cards = []
         for group in groups:
@@ -220,11 +220,11 @@ class GroupService:
         groups = await self._groups.recommend(
             user_id, {i.id for i in profile.interests}, {i.id for i in profile.categories}, limit
         )
-        return await self._cards(groups, user_id)
+        return await self.get_cards(groups, user_id)
 
     async def moderation(
         self, user: User, status: GroupStatus, limit: int, before_id: int | None
     ) -> list[GroupOut]:
         require_moderator(user)
         groups = await self._groups.list_moderation(status, limit, before_id)
-        return await self._cards(groups, user.id)
+        return await self.get_cards(groups, user.id)

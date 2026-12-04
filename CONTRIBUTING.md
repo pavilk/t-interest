@@ -43,7 +43,7 @@ mypy
 
 
 Миграции Alembic, справочники, survey, matching и chat реализованы. Документация ручек:
-запусти `uvicorn app.main:app --reload` и открой http://localhost:8000/docs. Фреймы WebSocket
+запусти `uvicorn app.main:app --reload --no-access-log` и открой http://localhost:8000/docs. Фреймы WebSocket
 описаны в `/openapi.json` как `ClientFrame` и `ServerFrame`.
 
 ## База данных и анкета
@@ -55,7 +55,7 @@ mypy
 docker compose up -d --wait postgres
 alembic upgrade head
 python -m seeds
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --no-access-log
 ```
 
 Compose пока поднимает PostgreSQL; backend запускается локально. Начальная миграция
@@ -304,7 +304,7 @@ Linux/macOS: `export TEST_DATABASE_URL=postgresql+asyncpg://tinterest_test:tinte
 2. `python -m seeds.demo_chat`: появятся Аня, Борис и Вера
    (почты `anya@`, `boris@`, `vera@example.com`, пароль `demo-password-123`),
    их личный чат и групповой «Волейбол».
-3. `uvicorn app.main:app --reload --ws-max-size 16384` в одном терминале,
+3. `uvicorn app.main:app --reload --no-access-log --ws-max-size 16384` в одном терминале,
    `python -m http.server 5500 -d tools` в другом.
 4. Открой http://localhost:5500/chat-demo.html в двух вкладках, войди разными людьми и пиши.
    Внизу страницы видны все WS-фреймы. REST можно трогать в http://localhost:8000/docs.
@@ -401,8 +401,37 @@ SurveyServiceDep = Annotated[SurveyService, Depends(get_survey_service)]
 | **chat — готов**                      | `ChatRepository`                                                                                                                                                     | `ChatService`; для groups: `create_group_chat`, `add_group_member`, `remove_group_member` в той же сессии запроса                                                             | `.claude/plans/chat-realtime/`      |
 | **matching — люди и действия готовы** | `excluded_user_ids(user_id)`, `get_or_create_for_update(a, b)`; каноническая пара и блокировка строки                                                                | `recommend_people`, `like`, `skip`, чистые `jaccard`/`score`. Одного like достаточно; skip личный. Like создаёт личный чат                                                      | Contracts → matching, Decisions 4–5 |
 | **groups — готов** | `GroupRepository`: заявки, членство, очередь модерации, рекомендации; `InterestRepository`: поиск и создание интересов | `GroupService`: заявки, approve/reject, join/leave, рекомендации; согласован с ChatService и удалением аккаунта | См. «Группы и модерация» ниже |
-| **search**                            | `SearchRepository`: `ILIKE` по людям и одобренным группам                                                                                                            | `SearchService`: строка ≥ 2 символов, limit 20                                                                                                                                | Data flow → 6                       |
+| **search — готов** | `SearchRepository`: `ILIKE` по имени/фамилии коллег и названию/интересу одобренных групп | `SearchService`: strip, строка ≥ 2 символов, фиксированный limit 20 | См. «Поиск» ниже |
 
+
+## Поиск
+
+`GET /api/v1/search?q=...&type=people|groups` требует access JWT и заполненную
+анкету. `q` и `type` обязательны. Сервис обрезает пробелы по краям строки,
+проверяет минимум два символа и запрещает U+0000. Некорректные параметры дают
+422 `validation_error`, незаполненная анкета — 403 `survey_required`.
+
+- `people` ищет по имени, фамилии и сочетанию «имя фамилия». Выдаёт только
+  активных коллег с заполненной анкетой, исключая самого пользователя.
+  Пары и личные пропуски на поиск не влияют.
+- `groups` ищет по названию группы или её непосредственного интереса.
+  Видны только `approved` группы, в том числе группы с текущим членством.
+  Автор и модератор также получают только одобренные группы.
+- Ответ имеет вид `{type, items}`. Элементы — `PublicIdentityOut` для людей
+  и `GroupOut` для групп, варианты описаны дискриминатором `type` в OpenAPI.
+  Возраст скрывается при `show_age=false`, аватар выдаётся как в публичном профиле.
+  Отсутствие совпадений возвращает пустой `items`.
+- Поиск регистронезависимый по подстроке через PostgreSQL `ILIKE`.
+  `%`, `_` и `\` считаются обычными символами. Порядок по ID по возрастанию,
+  максимум 20 результатов. Полная строка имени ищется в порядке «имя фамилия».
+
+Карточки загружаются пакетно через существующие сервисы identity и groups.
+Поиск выполняет только чтение в PostgreSQL. `pg_trgm` можно добавить миграцией
+после замера производительности на репрезентативном объёме данных.
+
+При запуске с реальными данными используй `uvicorn app.main:app --no-access-log`.
+Поисковая строка может содержать имя коллеги, поэтому HTTP access-логи прокси
+также должны исключать query string. Модуль поиска не логирует `q`.
 
 ## Группы и модерация
 
