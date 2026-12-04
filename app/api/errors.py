@@ -12,10 +12,12 @@ from app.core.errors import (
     NotFoundError,
     PayloadTooLargeError,
     RateLimitedError,
+    ServiceUnavailableError,
     UnauthorizedError,
 )
 
 _STATUS_BY_ERROR: dict[type[DomainError], int] = {
+    ServiceUnavailableError: 503,
     NotFoundError: 404,
     ForbiddenError: 403,
     ConflictError: 409,

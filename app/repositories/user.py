@@ -6,6 +6,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuthSession, User
+from app.repositories.web_push import SqlPushRepository
 
 
 class SqlUserRepository:
@@ -66,6 +67,7 @@ class SqlUserRepository:
         )
 
     async def revoke_auth_session(self, session_id: UUID, revoked_at: datetime) -> None:
+        await SqlPushRepository(self._session).delete_session(session_id)
         await self._session.execute(
             update(AuthSession)
             .where(AuthSession.id == session_id, AuthSession.revoked_at.is_(None))

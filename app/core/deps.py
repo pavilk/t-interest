@@ -42,6 +42,7 @@ from app.repositories.office import SqlOfficeRepository
 from app.repositories.search import SqlSearchRepository
 from app.repositories.survey import SqlSurveyRepository
 from app.repositories.user import SqlUserRepository
+from app.repositories.web_push import SqlPushRepository
 from app.services.avatar import AvatarService
 from app.services.chat import ChatService
 from app.services.groups import GroupService
@@ -51,6 +52,7 @@ from app.services.notifier import ChatEventSink
 from app.services.profile import ProfileService
 from app.services.search import SearchService
 from app.services.survey import SurveyService
+from app.services.web_push import WebPushService
 
 # scope="function": commit в get_session выполняется до отправки ответа, а не после
 SessionDep = Annotated[AsyncSession, Depends(get_session, scope="function")]
@@ -134,8 +136,12 @@ def get_chat_service(
     events: ChatEventsDep,
     limiter: RateLimiterDep,
     avatars: AvatarServiceDep,
+    settings: SettingsDep,
+    session: SessionDep,
 ) -> ChatService:
-    return ChatService(chats, events, limiter, avatars)
+    return ChatService(
+        chats, events, limiter, avatars, WebPushService(SqlPushRepository(session), settings)
+    )
 
 
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
@@ -295,7 +301,12 @@ class ChatUnitFactory:
     async def chat_service(self) -> AsyncIterator[ChatService]:
         """На выходе — commit, затем события уходят в WS-соединения."""
         async with session_scope(self._publisher) as session:
-            yield ChatService(SqlChatRepository(session), get_outbox(session), self._limiter)
+            yield ChatService(
+                SqlChatRepository(session),
+                get_outbox(session),
+                self._limiter,
+                push=WebPushService(SqlPushRepository(session), self._settings),
+            )
 
 
 def get_chat_units(

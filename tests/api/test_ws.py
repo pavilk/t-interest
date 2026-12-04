@@ -14,6 +14,7 @@ from starlette.testclient import TestClient, WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
 from app.core.config import Settings, get_settings
+from app.core.db import get_session
 from app.core.deps import (
     get_chat_events,
     get_chat_repository,
@@ -95,6 +96,7 @@ def client(
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_office_repository] = lambda: offices
     app.dependency_overrides[get_chat_repository] = lambda: chats
+    app.dependency_overrides[get_session] = lambda: None
     app.dependency_overrides[get_chat_events] = ImmediateEvents
     app.dependency_overrides[get_rate_limiter] = lambda: limiter
     app.dependency_overrides[get_chat_units] = units

@@ -2,15 +2,16 @@ from anyio import CapacityLimiter
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, avatars, chats, groups, matching, me, search, survey, ws
+from app.api import auth, avatars, chats, groups, matching, me, search, survey, web_push, ws
 from app.api.connections import ConnectionManager
 from app.api.errors import register_error_handlers
 from app.api.upload_limit import AvatarUploadLimit
 from app.core.config import CorsSettings
+from app.core.web_push_worker import push_lifespan
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Tinterest API", version="0.1.0")
+    app = FastAPI(title="Tinterest API", version="0.1.0", lifespan=push_lifespan)
     register_error_handlers(app)
     app.state.password_change_slots = CapacityLimiter(2)
     app.add_middleware(AvatarUploadLimit)
@@ -35,6 +36,7 @@ def create_app() -> FastAPI:
     api.include_router(groups.router)
     api.include_router(ws.router)
     api.include_router(search.router)
+    api.include_router(web_push.router)
     app.include_router(api)
 
     @app.get("/health", tags=["health"])

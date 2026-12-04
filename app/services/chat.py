@@ -22,6 +22,7 @@ from app.services.notifier import (
     MessageCreated,
     ReadUpdated,
 )
+from app.services.web_push import WebPushService
 
 CHATS_LIST_LIMIT = 200
 DIRECT_WELCOME_TEXT = "Вы в одном чате! Поздоровайтесь и расскажите немного о себе"
@@ -45,7 +46,9 @@ class ChatService:
         events: ChatEventSink,
         limiter: RateLimiter,
         avatars: AvatarService | None = None,
+        push: WebPushService | None = None,
     ) -> None:
+        self._push = push
         self._avatars = avatars
         self._chats = chats
         self._events = events
@@ -125,6 +128,8 @@ class ChatService:
         # своё сообщение не считается непрочитанным
         if await self._chats.advance_read(chat_id, user_id, message.id) is None:
             raise _chat_not_found()
+        if self._push is not None:
+            await self._push.enqueue(message.id, chat_id, user_id)
         out = _to_message(message)
         recipients = tuple(await self._chats.list_member_ids(chat_id))
         self._events.add(MessageCreated(message=out, recipient_ids=recipients))

@@ -34,8 +34,9 @@ class AccountService:
         )
         if not valid:
             raise UnauthorizedError("invalid_current_password", "Неверный текущий пароль")
-        await self._accounts.remove_personal_data(user_id)
+        # Logout also locks sessions before subscriptions.
         await self._users.revoke_all_auth_sessions(user_id, datetime.now(UTC))
+        await self._accounts.remove_personal_data(user_id)
         user.name = "Удалённый пользователь"
         user.email = f"{uuid4().hex}@deleted.invalid"
         # No password can verify against this deliberately unusable credential.
