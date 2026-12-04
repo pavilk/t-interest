@@ -34,6 +34,12 @@ from app.models import (
 )
 
 
+class SearchRepository(Protocol):
+    async def find_people(self, query: str, viewer_id: int) -> Sequence[int]: ...
+
+    async def find_groups(self, query: str) -> Sequence[Group]: ...
+
+
 class UserRepository(Protocol):
     async def get_by_id(self, user_id: int) -> User | None: ...
 

@@ -16,6 +16,7 @@ from app.models import (
     AnswerOption,
     AuthSession,
     ChatType,
+    Group,
     Interest,
     Match,
     MatchStatus,
@@ -27,6 +28,21 @@ from app.models import (
 )
 from app.repositories.interfaces import ChatSummaryView, MessageView, UserBriefView
 from app.services.notifier import ChatEvent
+
+
+class FakeSearchRepository:
+    def __init__(self) -> None:
+        self.people: list[int] = []
+        self.groups: list[Group] = []
+        self.calls: list[tuple[str, str, int | None]] = []
+
+    async def find_people(self, query: str, viewer_id: int) -> Sequence[int]:
+        self.calls.append(("people", query, viewer_id))
+        return self.people
+
+    async def find_groups(self, query: str) -> Sequence[Group]:
+        self.calls.append(("groups", query, None))
+        return self.groups
 
 
 class FakeUserRepository:
