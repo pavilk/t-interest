@@ -6,12 +6,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from app.core.errors import RateLimitedError
+from app.core.errors import ConflictError, RateLimitedError
 from app.models import (
     AnswerOption,
     AuthSession,
@@ -184,6 +184,33 @@ class FakeInterestRepository:
         self.items = {i.id: i for i in interests}
         self.user_interests: dict[int, set[int]] = {}
 
+    async def get(self, interest_id: int, *, for_update: bool = False) -> Interest | None:
+        return self.items.get(interest_id)
+
+    async def find(
+        self, name: str, parent_id: int | None, *, for_update: bool = False
+    ) -> Interest | None:
+        return next(
+            (
+                interest
+                for interest in self.items.values()
+                if interest.name.lower() == name.lower() and interest.parent_id == parent_id
+            ),
+            None,
+        )
+
+    async def add_pending(self, name: str, parent_id: int | None) -> Interest:
+        if await self.find(name, parent_id) is not None:
+            raise ConflictError("interest_exists", "Интерес с таким названием уже существует")
+        interest = Interest(
+            id=max(self.items, default=0) + 1,
+            name=name,
+            parent_id=parent_id,
+            is_approved=False,
+        )
+        self.items[interest.id] = interest
+        return interest
+
     async def list_approved(self) -> Sequence[Interest]:
         return sorted(
             (i for i in self.items.values() if i.is_approved), key=lambda i: (i.name, i.id)
@@ -332,7 +359,13 @@ class FakeChatRepository:
     async def get_group_chat_id(self, group_id: int) -> int | None:
         return next((c.id for c in self.chats.values() if c.group_id == group_id), None)
 
-    async def add_members(self, chat_id: int, user_ids: Sequence[int]) -> Sequence[int]:
+    async def add_members(
+        self,
+        chat_id: int,
+        user_ids: Sequence[int],
+        *,
+        joined_at: Mapping[int, datetime] | None = None,
+    ) -> Sequence[int]:
         added = []
         for user_id in user_ids:
             if (chat_id, user_id) not in self.members:

@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from uuid import UUID
 
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
@@ -115,6 +116,8 @@ class ChatService:
         # иначе параллельные коммиты в чат могли бы стать видимыми не в порядке id,
         # и догрузка по after_id пропустила бы сообщение
         await self._chats.lock_chat(chat_id)
+        # Выход из группы мог завершиться, пока отправитель ждал блокировку.
+        await self._require_member(chat_id, user_id)
         message, created = await self._chats.add_message(chat_id, user_id, text, client_msg_id)
         if not created:  # гонка двух одинаковых send: второй получает уже созданное
             return _to_message(_same_chat(message, chat_id))
@@ -152,18 +155,28 @@ class ChatService:
 
     # --- для groups ---
 
-    async def create_group_chat(self, group_id: int, member_ids: Sequence[int]) -> int:
+    async def create_group_chat(
+        self,
+        group_id: int,
+        member_ids: Sequence[int],
+        *,
+        joined_at: Mapping[int, datetime] | None = None,
+        notify_existing: bool = False,
+    ) -> int:
         """Чат группы при одобрении; повторный вызов только добавит недостающих участников."""
         chat_id, _ = await self._chats.get_or_create_group_chat(group_id)
-        added = await self._chats.add_members(chat_id, member_ids)
-        if added:
-            self._events.add(ChatCreated(chat_id=chat_id, user_ids=tuple(added)))
+        await self._chats.lock_chat(chat_id)
+        added = await self._chats.add_members(chat_id, member_ids, joined_at=joined_at)
+        recipients = sorted(set(member_ids)) if notify_existing else added
+        if recipients:
+            self._events.add(ChatCreated(chat_id=chat_id, user_ids=tuple(recipients)))
         return chat_id
 
     async def add_group_member(self, group_id: int, user_id: int) -> int:
         chat_id = await self._chats.get_group_chat_id(group_id)
         if chat_id is None:
             raise _chat_not_found()
+        await self._chats.lock_chat(chat_id)
         if await self._chats.add_members(chat_id, [user_id]):
             self._events.add(ChatCreated(chat_id=chat_id, user_ids=(user_id,)))
         return chat_id
@@ -172,6 +185,8 @@ class ChatService:
         chat_id = await self._chats.get_group_chat_id(group_id)
         if chat_id is None:
             return
+        # Тот же замок, что при отправке: состав получателей фиксируется до выхода.
+        await self._chats.lock_chat(chat_id)
         if await self._chats.remove_member(chat_id, user_id):
             self._events.add(ChatRemoved(chat_id=chat_id, user_ids=(user_id,)))
 

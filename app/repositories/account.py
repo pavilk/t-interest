@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from sqlalchemy import delete, or_, select, union
+from sqlalchemy import delete, func, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import CompoundSelect
 
@@ -32,6 +32,8 @@ class SqlAccountRepository:
         await self._lock_groups(user_id)
 
     async def _lock_groups(self, user_id: int) -> list[Group]:
+        # Prevent create/join/approval from adding an affected group after this scan.
+        await self._session.execute(select(func.pg_advisory_xact_lock(7623001, user_id)))
         # Every deletion locks all affected groups, in ID order, even when the
         # departing user is only a member. Ownership is rechecked after waiting.
         affected: CompoundSelect[tuple[int | None]] = union(

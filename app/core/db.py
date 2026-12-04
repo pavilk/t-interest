@@ -6,11 +6,13 @@ Outbox: сервис кладёт события в `get_outbox(session)`, а `s
 они срабатывают и на выходе из savepoint.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Any, Protocol
+from weakref import WeakValueDictionary
 
 from fastapi.requests import HTTPConnection
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -20,6 +22,20 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 _OUTBOX_KEY = "outbox"
+# Keep COMMIT + synchronous publication ordered within this worker. Weak values
+# allow separate application/test event loops without retaining their locks.
+_publication_locks: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    WeakValueDictionary()
+)
+
+
+def _publication_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _publication_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _publication_locks[loop] = lock
+    return lock
 
 
 class EventPublisher(Protocol):
@@ -64,15 +80,22 @@ async def session_scope(publisher: EventPublisher | None = None) -> AsyncIterato
     async with get_session_factory()() as session:
         try:
             yield session
-            await session.commit()
+            outbox = session.info.get(_OUTBOX_KEY)
+            if publisher is not None and isinstance(outbox, Outbox) and outbox.events:
+                # Flush may wait for SQL locks held by another transaction. It
+                # must finish before taking the process publication lock.
+                await session.flush()
+                async with _publication_lock():
+                    await session.commit()
+                    _publish(publisher, outbox)
+            else:
+                await session.commit()
         except Exception:
             await session.rollback()
             raise
         finally:
             # после rollback и при отмене события просто выбрасываются вместе с сессией
-            outbox = session.info.pop(_OUTBOX_KEY, None)
-        if publisher is not None and isinstance(outbox, Outbox):
-            _publish(publisher, outbox)
+            session.info.pop(_OUTBOX_KEY, None)
 
 
 def _publish(publisher: EventPublisher, outbox: Outbox) -> None:

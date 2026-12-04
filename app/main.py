@@ -2,7 +2,7 @@ from anyio import CapacityLimiter
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, avatars, chats, matching, me, survey, ws
+from app.api import auth, avatars, chats, groups, matching, me, survey, ws
 from app.api.connections import ConnectionManager
 from app.api.errors import register_error_handlers
 from app.api.upload_limit import AvatarUploadLimit
@@ -32,8 +32,9 @@ def create_app() -> FastAPI:
     api.include_router(survey.router)
     api.include_router(matching.router)
     api.include_router(chats.router)
+    api.include_router(groups.router)
     api.include_router(ws.router)
-    # TODO: groups, search — подключать сюда же
+    # TODO: search — подключать сюда же
     app.include_router(api)
 
     @app.get("/health", tags=["health"])
