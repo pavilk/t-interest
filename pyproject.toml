@@ -17,6 +17,10 @@ dependencies = [
     "email-validator",
     "Pillow>=12",
     "python-multipart",
+    "pywebpush>=2.5,<3",
+    "py-vapid>=1.9,<2",
+    "aiohttp>=3.12,<4",
+    "cryptography>=46",
 ]
 
 [project.optional-dependencies]

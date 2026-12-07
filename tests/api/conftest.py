@@ -10,6 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings, get_settings
+from app.core.db import get_session
 from app.core.deps import (
     get_avatar_repository,
     get_chat_events,
@@ -86,6 +87,7 @@ async def client(
     app.dependency_overrides[get_user_repository] = lambda: users
     app.dependency_overrides[get_office_repository] = lambda: offices
     app.dependency_overrides[get_chat_repository] = lambda: chats
+    app.dependency_overrides[get_session] = lambda: None
     app.dependency_overrides[get_chat_events] = lambda: chat_events
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_survey_repository] = lambda: surveys

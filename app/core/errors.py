@@ -38,3 +38,7 @@ class RateLimitedError(DomainError):
 
 class PayloadTooLargeError(DomainError):
     """Размер тела запроса превышает лимит (→ 413)."""
+
+
+class ServiceUnavailableError(DomainError):
+    """Feature is temporarily disabled (503)."""

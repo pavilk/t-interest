@@ -16,6 +16,7 @@ from app.models import (
     UserAnswer,
     UserInterest,
 )
+from app.repositories.web_push import SqlPushRepository
 
 
 class AccountRepository(Protocol):
@@ -53,6 +54,7 @@ class SqlAccountRepository:
     async def remove_personal_data(self, user_id: int) -> None:
         for group in await self._lock_groups(user_id):
             await self._transfer_owner(group, user_id)
+        await SqlPushRepository(self._session).delete_user(user_id)
         for model in (Avatar, UserAnswer, UserInterest, ChatMember, GroupMember):
             await self._session.execute(delete(model).where(model.user_id == user_id))
         await self._session.execute(

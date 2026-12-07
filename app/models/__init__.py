@@ -16,6 +16,7 @@ from app.models.survey import (
     UserInterest,
 )
 from app.models.user import Office, User, UserRole
+from app.models.web_push import PushJob, PushSubscription
 
 __all__ = [
     "AnswerOption",
@@ -34,6 +35,8 @@ __all__ = [
     "MatchStatus",
     "Message",
     "Office",
+    "PushJob",
+    "PushSubscription",
     "Question",
     "QuestionType",
     "SurveyMigrationState",
