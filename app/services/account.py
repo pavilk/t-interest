@@ -49,5 +49,6 @@ class AccountService:
         user.office_id = None
         user.role = UserRole.USER
         user.survey_completed = False
+        user.onboarding_seen = False
         user.is_deleted = True
         self._events.add(SessionRevoked(user_id=user_id, session_id=None))

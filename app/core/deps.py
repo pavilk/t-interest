@@ -7,7 +7,6 @@
 
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from datetime import UTC, datetime
 from typing import Annotated, Protocol
 
 from anyio import CapacityLimiter
@@ -46,7 +45,12 @@ from app.repositories.web_push import SqlPushRepository
 from app.services.avatar import AvatarService
 from app.services.chat import ChatService
 from app.services.groups import GroupService
-from app.services.identity import AuthenticatedUser, IdentityService
+from app.services.identity import (
+    AuthenticatedUser,
+    IdentityService,
+    require_moderator,
+    require_valid_session,
+)
 from app.services.matching import MatchingService
 from app.services.notifier import ChatEventSink
 from app.services.profile import ProfileService
@@ -244,21 +248,22 @@ async def get_current_user(
     if credentials is None:
         raise UnauthorizedError("not_authenticated", "Нужна авторизация")
     user_id, _, sid = decode_session_token(credentials.credentials, "access", settings)
-    user = await users.get_by_id(user_id)
     session = await users.get_auth_session(sid)
-    if (
-        session is None
-        or session.user_id != user_id
-        or session.revoked_at is not None
-        or session.expires_at <= datetime.now(UTC)
-    ):
-        raise UnauthorizedError("invalid_token", "Токен недействителен")
-    if user is None or user.is_deleted:
-        raise UnauthorizedError("invalid_token", "Токен недействителен")
+    user = await users.get_by_id(user_id)
+    require_valid_session(user, session, user_id)
+    assert user is not None
     return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def get_moderator(user: CurrentUser) -> User:
+    require_moderator(user)
+    return user
+
+
+Moderator = Annotated[User, Depends(get_moderator)]
 
 
 async def require_survey_completed(user: CurrentUser) -> User:

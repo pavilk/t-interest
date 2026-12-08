@@ -28,12 +28,12 @@ async def register(data: RegisterRequest, service: IdentityServiceDep) -> TokenP
     return await service.register(data)
 
 
-@router.post("/login", responses=error_responses(401))
+@router.post("/login", responses=error_responses(401, 403))
 async def login(data: LoginRequest, service: IdentityServiceDep) -> TokenPair:
     return await service.login(data)
 
 
-@router.post("/refresh", responses=error_responses(401))
+@router.post("/refresh", responses=error_responses(401, 403))
 async def refresh(data: RefreshRequest, service: IdentityServiceDep) -> TokenPair:
     return await service.refresh(data.refresh_token)
 
@@ -51,7 +51,7 @@ async def change_password(
     await service.change_password(user.id, data)
 
 
-@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, responses=error_responses(401))
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, responses=error_responses(401, 403))
 async def logout(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     service: IdentityServiceDep,

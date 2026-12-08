@@ -29,6 +29,8 @@ from app.models import (
     Match,
     Office,
     Question,
+    Report,
+    ReportStatus,
     User,
     UserAnswer,
 )
@@ -68,6 +70,16 @@ class OfficeRepository(Protocol):
     async def get_by_id(self, office_id: int) -> Office | None: ...
 
     async def list_all(self) -> Sequence[Office]: ...
+
+
+class ReportRepository(Protocol):
+    async def add(self, report: Report) -> int | None: ...
+
+    async def list(
+        self, status: ReportStatus, limit: int, before_id: int | None
+    ) -> Sequence[Report]: ...
+
+    async def get_for_update(self, report_id: int) -> Report | None: ...
 
 
 class SurveyRepository(Protocol):

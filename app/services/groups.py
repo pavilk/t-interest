@@ -5,12 +5,8 @@ from app.models import Group, GroupMemberRole, GroupStatus, User, UserRole
 from app.repositories.interfaces import GroupRepository, InterestRepository, UserRepository
 from app.schemas.group import CreateGroup, GroupInterest, GroupOut
 from app.services.chat import ChatService
+from app.services.identity import require_moderator, require_unbanned
 from app.services.survey import SurveyService
-
-
-def require_moderator(user: User) -> None:
-    if user.role not in (UserRole.MODERATOR, UserRole.ADMIN):
-        raise ForbiddenError("forbidden", "Недостаточно прав")
 
 
 class GroupService:
@@ -32,6 +28,7 @@ class GroupService:
         user = await self._users.get_by_id_for_update(user_id, no_key_update=True)
         if user is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
+        require_unbanned(user)
         return user
 
     async def _require_survey(self, user_id: int) -> None:
@@ -152,6 +149,7 @@ class GroupService:
         moderator = users.get(moderator_id)
         if moderator is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
+        require_unbanned(moderator)
         require_moderator(moderator)
         self._pending(group)
         if group.created_by not in users:

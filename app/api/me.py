@@ -9,12 +9,20 @@ from app.schemas.errors import error_responses
 from app.schemas.survey import MatchingInterests
 from app.schemas.user import MeOut, OfficeOut, PublicProfile, UpdateMeRequest
 
-router = APIRouter(tags=["profile"], responses=error_responses(401))
+router = APIRouter(tags=["profile"], responses=error_responses(401, 403))
 
 
 @router.get("/me")
 async def get_me(user: CurrentUser, service: IdentityServiceDep) -> MeOut:
     return await service.get_me(user.id)
+
+
+@router.put(
+    "/me/onboarding", status_code=status.HTTP_204_NO_CONTENT, responses=error_responses(404)
+)
+async def complete_onboarding(user: CurrentUser, service: IdentityServiceDep) -> None:
+    """Запомнить переход с приветственного экрана к анкете."""
+    await service.mark_onboarding_seen(user.id)
 
 
 @router.patch("/me", responses=error_responses(422))

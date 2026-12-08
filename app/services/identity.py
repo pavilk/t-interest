@@ -32,6 +32,27 @@ from app.services.notifier import ChatEventSink, SessionRevoked
 _DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-timing")
 
 
+def require_moderator(user: User) -> None:
+    if user.role not in (UserRole.MODERATOR, UserRole.ADMIN):
+        raise ForbiddenError("forbidden", "Недостаточно прав")
+
+
+def require_unbanned(user: User) -> None:
+    if user.banned_at is not None:
+        raise ForbiddenError("account_banned", "Аккаунт заблокирован")
+
+
+def require_valid_session(user: User | None, session: AuthSession | None, user_id: int) -> None:
+    if (
+        user is None or user.is_deleted or session is None or session.user_id != user_id
+        or session.expires_at <= datetime.now(UTC)
+    ):
+        raise UnauthorizedError("invalid_token", "Токен недействителен")
+    require_unbanned(user)
+    if session.revoked_at is not None:
+        raise UnauthorizedError("invalid_token", "Токен недействителен")
+
+
 @dataclass(frozen=True)
 class AuthenticatedUser:
     user_id: int
@@ -91,6 +112,7 @@ class IdentityService:
         user = await self._users.get_by_id_for_update(user_id)
         if user is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
+        require_unbanned(user)
         # AnyIO's bounded worker pool keeps Argon2 off the HTTP/WS event loop.
         valid = await to_thread.run_sync(
             verify_password, data.current_password.get_secret_value(), user.password_hash
@@ -105,21 +127,14 @@ class IdentityService:
         self, token: str, token_type: TokenType, *, lock: bool = False
     ) -> tuple[User, AuthSession, datetime]:
         user_id, expiry, sid = decode_session_token(token, token_type, self._settings)
-        user = await self._users.get_by_id(user_id)
         session = await (
             self._users.get_auth_session_for_update(sid)
             if lock
             else self._users.get_auth_session(sid)
         )
-        if (
-            user is None
-            or user.is_deleted
-            or session is None
-            or session.user_id != user_id
-            or session.revoked_at is not None
-            or session.expires_at <= datetime.now(UTC)
-        ):
-            raise UnauthorizedError("invalid_token", "Токен недействителен")
+        user = await self._users.get_by_id(user_id)
+        require_valid_session(user, session, user_id)
+        assert user is not None and session is not None
         return user, session, min(expiry, session.expires_at)
 
     async def refresh(self, refresh_token: str) -> TokenPair:
@@ -179,8 +194,10 @@ class IdentityService:
         return (await self._get_user(user_id)).survey_completed
 
     async def lock_for_survey(self, user_id: int) -> None:
-        if await self._users.get_by_id_for_update(user_id) is None:
+        user = await self._users.get_by_id_for_update(user_id)
+        if user is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
+        require_unbanned(user)
 
     async def lock_active_users(self, user_ids: Sequence[int]) -> None:
         # Always acquire users before Match rows and membership FK checks.
@@ -193,7 +210,15 @@ class IdentityService:
     async def mark_survey_completed(self, user_id: int) -> MeOut:
         user = await self._get_user(user_id)
         user.survey_completed = True
+        user.onboarding_seen = True
         return await self.get_me(user_id)
+
+    async def mark_onboarding_seen(self, user_id: int) -> None:
+        user = await self._users.get_by_id_for_update(user_id, no_key_update=True)
+        if user is None:
+            raise NotFoundError("user_not_found", "Пользователь не найден")
+        require_unbanned(user)
+        user.onboarding_seen = True
 
     async def get_locations(self, user_ids: Sequence[int]) -> dict[int, tuple[int, str]]:
         if not user_ids:
@@ -240,9 +265,11 @@ class IdentityService:
         return office
 
     async def _new_session(self, user_id: int) -> TokenPair:
-        # Serialize with deletion: a deleted user must never get a new session.
-        if await self._users.get_by_id_for_update(user_id) is None:
+        # Serialize session creation with account deletion and moderation.
+        user = await self._users.get_by_id_for_update(user_id)
+        if user is None:
             raise UnauthorizedError("invalid_token", "Токен недействителен")
+        require_unbanned(user)
         session = await self._users.add_auth_session(
             AuthSession(
                 id=uuid4(),
@@ -285,4 +312,5 @@ class IdentityService:
             office=OfficeOut.model_validate(office),
             role=user.role,
             survey_completed=user.survey_completed,
+            onboarding_seen=bool(user.onboarding_seen or user.survey_completed),
         )

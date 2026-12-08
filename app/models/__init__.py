@@ -6,6 +6,7 @@ from app.models.base import Base
 from app.models.chat import Chat, ChatMember, ChatType, Message
 from app.models.group import Group, GroupMember, GroupMemberRole, GroupStatus
 from app.models.match import Match, MatchStatus
+from app.models.report import Report, ReportStatus
 from app.models.survey import (
     AnswerOption,
     Interest,
@@ -39,6 +40,8 @@ __all__ = [
     "PushSubscription",
     "Question",
     "QuestionType",
+    "Report",
+    "ReportStatus",
     "SurveyMigrationState",
     "User",
     "UserAnswer",

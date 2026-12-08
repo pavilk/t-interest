@@ -42,6 +42,7 @@ class MeOut(BaseModel):
     office: OfficeOut
     role: UserRole
     survey_completed: bool
+    onboarding_seen: bool
 
 
 class UpdateMeRequest(BaseModel):

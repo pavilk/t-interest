@@ -22,14 +22,21 @@ async def register(client: AsyncClient) -> str:
 
 async def test_register_then_get_me(client: AsyncClient) -> None:
     token = await register(client)
+    headers = {"Authorization": f"Bearer {token}"}
 
-    response = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
+    response = await client.get("/api/v1/me", headers=headers)
 
     assert response.status_code == 200
     body = response.json()
     assert body["email"] == "anya@example.com"
     assert body["office"]["city"] == "Екатеринбург"
     assert body["survey_completed"] is False
+    assert body["onboarding_seen"] is False
+    assert (await client.put("/api/v1/me/onboarding", headers=headers)).status_code == 204
+    assert (await client.put("/api/v1/me/onboarding", headers=headers)).status_code == 204
+    after_onboarding = (await client.get("/api/v1/me", headers=headers)).json()
+    assert after_onboarding["onboarding_seen"] is True
+    assert after_onboarding["survey_completed"] is False
 
 
 async def test_domain_error_has_common_format(client: AsyncClient) -> None:

@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint, false
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, created_at_column, str_enum
@@ -43,5 +43,7 @@ class User(Base):
         str_enum(UserRole, "user_role"), server_default=UserRole.USER.value
     )
     survey_completed: Mapped[bool] = mapped_column(server_default=false())
+    onboarding_seen: Mapped[bool] = mapped_column(server_default=false())
+    banned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_deleted: Mapped[bool] = mapped_column(server_default=false())
     created_at: Mapped[datetime] = created_at_column()
