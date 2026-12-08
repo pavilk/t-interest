@@ -30,7 +30,7 @@ async def test_groups_full_lifecycle_and_retry(pg_factory, settings, monkeypatch
             assert response.status_code == 201
             headers.append({"Authorization": "Bearer " + response.json()["access_token"]})
         async with pg_factory.begin() as session:
-            await session.execute(text("UPDATE users SET survey_completed=true"))
+            await session.execute(text("UPDATE users SET survey_completed=true WHERE id IN (1,2)"))
             await session.execute(text("UPDATE users SET role='moderator' WHERE id=3"))
             parent = await session.scalar(
                 text(

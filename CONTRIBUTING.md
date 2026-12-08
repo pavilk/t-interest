@@ -435,8 +435,9 @@ SurveyServiceDep = Annotated[SurveyService, Depends(get_survey_service)]
 
 ## Группы и модерация
 
-Все маршруты под `/api/v1` требуют access JWT и заполненную анкету.
-Модерация требует роль `moderator` или `admin`.
+Маршруты групп под `/api/v1` требуют access JWT и заполненную анкету.
+Для `/api/v1/moderation/groups` и действий с заявками нужны access JWT и роль
+`moderator` или `admin`. Заполнять анкету для модерации не требуется.
 
 | Метод | Назначение |
 | --- | --- |

@@ -304,6 +304,7 @@ async def test_approval_publishes_interest_makes_author_owner_and_creates_chat(
     ctx: Context,
 ) -> None:
     group = await pending(ctx, interest_id=12)
+    ctx.users.items[3].survey_completed = False
     result = await ctx.service.approve(group.id, 3)
     assert result.status == GroupStatus.APPROVED and result.members_count == 1
     assert result.is_member is False
@@ -359,6 +360,7 @@ async def test_rejection_preserves_hidden_interest_and_does_not_create_chat(
     ctx: Context, reason: str | None
 ) -> None:
     group = await pending(ctx, interest_id=12)
+    ctx.users.items[3].survey_completed = False
     result = await ctx.service.reject(group.id, 3, reason)
     assert result.status == GroupStatus.REJECTED
     assert result.reject_reason == (reason or None)
@@ -441,18 +443,13 @@ async def test_nonmember_cannot_leave(ctx: Context) -> None:
     assert exc.value.code == "not_member"
 
 
-@pytest.mark.parametrize("action", ["create", "approve", "reject", "join", "leave"])
+@pytest.mark.parametrize("action", ["create", "join", "leave"])
 async def test_survey_required_for_mutations(ctx: Context, action: str) -> None:
     group = await pending(ctx)
     ctx.users.items[1].survey_completed = False
-    ctx.users.items[3].survey_completed = False
     with pytest.raises(ForbiddenError) as exc:
         if action == "create":
             await ctx.service.create_request(1, CreateGroup(name="Клуб", interest_id=20))
-        elif action == "approve":
-            await ctx.service.approve(group.id, 3)
-        elif action == "reject":
-            await ctx.service.reject(group.id, 3, None)
         else:
             await getattr(ctx.service, action)(group.id, 1)
     assert exc.value.code == "survey_required"

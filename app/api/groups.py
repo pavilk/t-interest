@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Path, Query
 
-from app.core.deps import GroupServiceDep, SurveyCompletedUser
+from app.core.deps import CurrentUser, GroupServiceDep, SurveyCompletedUser
 from app.models import GroupStatus, User
 from app.schemas.errors import error_responses
 from app.schemas.group import CreateGroup, GroupOut, JoinGroupOut, RejectGroup
@@ -12,7 +12,7 @@ router = APIRouter(tags=["groups"], responses=error_responses(401, 403, 404, 409
 GroupId = Annotated[int, Path(ge=1, le=2_147_483_647)]
 
 
-def moderator(user: SurveyCompletedUser) -> User:
+def moderator(user: CurrentUser) -> User:
     require_moderator(user)
     return user
 

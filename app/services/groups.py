@@ -28,13 +28,16 @@ class GroupService:
         self._chats = chats
         self._survey = survey
 
-    async def _active(self, user_id: int) -> User:
+    async def _lock_user(self, user_id: int) -> User:
         user = await self._users.get_by_id_for_update(user_id, no_key_update=True)
         if user is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
+        return user
+
+    async def _require_survey(self, user_id: int) -> None:
+        user = await self._lock_user(user_id)
         if not user.survey_completed:
             raise ForbiddenError("survey_required", "Заполните анкету")
-        return user
 
     async def _get(self, group_id: int, *, lock: bool = False) -> Group:
         group = await self._groups.get(group_id, for_update=lock)
@@ -94,7 +97,7 @@ class GroupService:
 
     async def create_request(self, user_id: int, data: CreateGroup) -> GroupOut:
         await self._groups.lock_membership_users([user_id])
-        await self._active(user_id)
+        await self._require_survey(user_id)
         if data.new_interest is not None:
             new = data.new_interest
             parent = await self._interests.get(new.parent_id)
@@ -150,8 +153,6 @@ class GroupService:
         if moderator is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
         require_moderator(moderator)
-        if not moderator.survey_completed:
-            raise ForbiddenError("survey_required", "Заполните анкету")
         self._pending(group)
         if group.created_by not in users:
             raise ConflictError("author_deleted", "Автор заявки удалён")
@@ -175,7 +176,7 @@ class GroupService:
 
     async def reject(self, group_id: int, moderator_id: int, reason: str | None) -> GroupOut:
         group = await self._get(group_id, lock=True)
-        require_moderator(await self._active(moderator_id))
+        require_moderator(await self._lock_user(moderator_id))
         self._pending(group)
         group.status = GroupStatus.REJECTED
         group.reject_reason = reason or None
@@ -189,7 +190,7 @@ class GroupService:
     async def join(self, group_id: int, user_id: int) -> int:
         await self._groups.lock_membership_users([user_id])
         group = await self._get(group_id, lock=True)
-        await self._active(user_id)
+        await self._require_survey(user_id)
         if group.status != GroupStatus.APPROVED:
             raise NotFoundError("group_not_found", "Группа не найдена")
         if await self._groups.member(group_id, user_id) is not None:
@@ -204,7 +205,7 @@ class GroupService:
 
     async def leave(self, group_id: int, user_id: int) -> None:
         group = await self._get(group_id, lock=True)
-        await self._active(user_id)
+        await self._require_survey(user_id)
         if group.status != GroupStatus.APPROVED:
             raise NotFoundError("group_not_found", "Группа не найдена")
         member = await self._groups.member(group_id, user_id)

@@ -1,6 +1,10 @@
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.core.deps import get_group_service
+from app.models import UserRole
+from app.services.groups import GroupService
 
 
 @pytest.mark.parametrize(
@@ -23,7 +27,9 @@ async def test_groups_require_authentication(client, method, path):
 
 async def test_groups_require_survey_and_moderation_role(client, users):
     app = client._transport.app
-    app.dependency_overrides[get_group_service] = lambda: None
+    service = AsyncMock(spec=GroupService)
+    service.moderation.return_value = []
+    app.dependency_overrides[get_group_service] = lambda: service
     response = await client.post(
         "/api/v1/auth/register",
         json={
@@ -37,8 +43,15 @@ async def test_groups_require_survey_and_moderation_role(client, users):
     headers = {"Authorization": "Bearer " + response.json()["access_token"]}
     response = await client.get("/api/v1/recommendations/groups", headers=headers)
     assert response.status_code == 403 and response.json()["error"]["code"] == "survey_required"
-    for user in users.items.values():
-        user.survey_completed = True
+    response = await client.get("/api/v1/moderation/groups", headers=headers)
+    assert response.status_code == 403 and response.json()["error"]["code"] == "forbidden"
+    user = next(iter(users.items.values()))
+    for role in (UserRole.MODERATOR, UserRole.ADMIN):
+        user.role = role
+        response = await client.get("/api/v1/moderation/groups", headers=headers)
+        assert response.status_code == 200 and response.json() == []
+    user.role = UserRole.USER
+    user.survey_completed = True
     assert (await client.get("/api/v1/moderation/groups", headers=headers)).status_code == 403
     response = await client.post("/api/v1/groups", headers=headers, json={"name": "Test"})
     assert response.status_code == 422
