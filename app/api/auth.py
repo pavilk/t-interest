@@ -15,8 +15,15 @@ from app.schemas.auth import (
     TokenPair,
 )
 from app.schemas.errors import error_responses
+from app.schemas.user import OfficeOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.get("/offices")
+async def list_registration_offices(service: IdentityServiceDep) -> list[OfficeOut]:
+    """Офисы, доступные для выбора при регистрации."""
+    return await service.list_offices()
 
 
 @router.post(
