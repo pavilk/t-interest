@@ -1,19 +1,31 @@
 from datetime import UTC, datetime
 
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
-from app.models import Report, ReportStatus, UserRole
-from app.repositories.interfaces import ReportRepository, UserRepository
-from app.schemas.report import CreatedReport, CreateReport, ReportOut, ResolveReport
+from app.models import GroupStatus, Report, ReportStatus, UserRole
+from app.repositories.interfaces import GroupRepository, ReportRepository, UserRepository
+from app.schemas.report import (
+    CreatedReport,
+    CreateGroupReport,
+    CreateReport,
+    GroupReportOut,
+    ReportOut,
+    ResolveReport,
+)
 from app.services.identity import require_moderator, require_unbanned
 from app.services.notifier import ChatEventSink, SessionRevoked
 
 
 class ReportService:
     def __init__(
-        self, reports: ReportRepository, users: UserRepository, events: ChatEventSink
+        self,
+        reports: ReportRepository,
+        users: UserRepository,
+        groups: GroupRepository,
+        events: ChatEventSink,
     ) -> None:
         self._reports = reports
         self._users = users
+        self._groups = groups
         self._events = events
 
     async def create(self, reporter_id: int, data: CreateReport) -> CreatedReport:
@@ -21,7 +33,7 @@ class ReportService:
             raise DomainValidationError("cannot_report_self", "Нельзя пожаловаться на себя")
         if await self._users.get_by_id(data.target_user_id) is None:
             raise NotFoundError("user_not_found", "Пользователь не найден")
-        report_id = await self._reports.add(
+        return await self._add(
             Report(
                 reporter_id=reporter_id,
                 target_user_id=data.target_user_id,
@@ -29,11 +41,29 @@ class ReportService:
                 comment=data.comment,
             )
         )
+
+    async def create_for_group(
+        self, reporter_id: int, group_id: int, data: CreateGroupReport
+    ) -> CreatedReport:
+        group = await self._groups.get(group_id)
+        if group is None or group.status != GroupStatus.APPROVED:
+            raise NotFoundError("group_not_found", "Группа не найдена")
+        return await self._add(
+            Report(
+                reporter_id=reporter_id,
+                target_group_id=group_id,
+                reason=data.reason,
+                comment=data.comment,
+            )
+        )
+
+    async def _add(self, report: Report) -> CreatedReport:
+        report_id = await self._reports.add(report)
         if report_id is None:
             raise ConflictError("report_already_pending", "Жалоба уже ожидает рассмотрения")
         return CreatedReport(id=report_id)
 
-    async def list(
+    async def list_for_users(
         self, status: ReportStatus, limit: int, before_id: int | None
     ) -> list[ReportOut]:
         return [
@@ -42,15 +72,34 @@ class ReportService:
         ]
 
     async def resolve(self, report_id: int, moderator_id: int, data: ResolveReport) -> ReportOut:
-        report = await self._reports.get_for_update(report_id)
+        report = await self._resolve(report_id, moderator_id, ban=data.action == "ban", group=False)
+        return ReportOut.model_validate(report)
+
+    async def list_for_groups(
+        self, status: ReportStatus, limit: int, before_id: int | None
+    ) -> list[GroupReportOut]:
+        return [
+            GroupReportOut.model_validate(report)
+            for report in await self._reports.list(status, limit, before_id, group=True)
+        ]
+
+    async def dismiss_group_report(self, report_id: int, moderator_id: int) -> GroupReportOut:
+        report = await self._resolve(report_id, moderator_id, ban=False, group=True)
+        return GroupReportOut.model_validate(report)
+
+    async def _resolve(
+        self, report_id: int, moderator_id: int, *, ban: bool, group: bool
+    ) -> Report:
+        report = await self._reports.get_for_update(report_id, group=group)
         if report is None:
             raise NotFoundError("report_not_found", "Жалоба не найдена")
         if report.status != ReportStatus.PENDING:
             raise ConflictError("report_not_pending", "Жалоба уже рассмотрена")
 
         user_ids = {moderator_id}
-        if data.action == "ban":
-            user_ids.add(report.target_user_id)
+        target_user_id = report.target_user_id if ban else None
+        if target_user_id is not None:
+            user_ids.add(target_user_id)
         users = {
             user_id: await self._users.get_by_id_for_update(user_id, no_key_update=True)
             for user_id in sorted(user_ids)
@@ -62,8 +111,8 @@ class ReportService:
         require_moderator(moderator)
 
         resolved_at = datetime.now(UTC)
-        if data.action == "ban":
-            target = users[report.target_user_id]
+        if target_user_id is not None:
+            target = users[target_user_id]
             if target is None:
                 raise NotFoundError("user_not_found", "Пользователь не найден")
             if target.role != UserRole.USER:
@@ -77,4 +126,4 @@ class ReportService:
             report.status = ReportStatus.DISMISSED
         report.resolved_by = moderator_id
         report.resolved_at = resolved_at
-        return ReportOut.model_validate(report)
+        return report

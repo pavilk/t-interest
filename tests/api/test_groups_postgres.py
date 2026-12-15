@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -48,6 +50,10 @@ async def test_groups_full_lifecycle_and_retry(pg_factory, settings, monkeypatch
         gid = group["id"]
         assert group["name"] == "Test group" and group["members_count"] == 0
         assert (await client.get(f"/api/v1/groups/{gid}", headers=headers[1])).status_code == 404
+        complaint = {"reason": "Спам", "comment": "  Test comment  "}
+        assert (
+            await client.post(f"/api/v1/groups/{gid}/reports", headers=headers[1], json=complaint)
+        ).status_code == 404
         assert (
             await client.post(f"/api/v1/moderation/groups/{gid}/approve", headers=headers[1])
         ).status_code == 403
@@ -67,6 +73,32 @@ async def test_groups_full_lifecycle_and_retry(pg_factory, settings, monkeypatch
         approved = await client.post(f"/api/v1/moderation/groups/{gid}/approve", headers=headers[2])
         assert approved.status_code == 200, approved.text
         assert approved.json()["members_count"] == 1
+        report_url = f"/api/v1/groups/{gid}/reports"
+        submissions = await asyncio.gather(
+            *(client.post(report_url, headers=headers[1], json=complaint) for _ in range(2))
+        )
+        assert sorted(response.status_code for response in submissions) == [201, 409]
+        report_id = next(r.json()["id"] for r in submissions if r.status_code == 201)
+        report_queue = "/api/v1/moderation/group-reports"
+        assert (await client.get(report_queue, headers=headers[1])).status_code == 403
+        reports = await client.get(report_queue, headers=headers[2])
+        assert reports.status_code == 200, reports.text
+        report = reports.json()[0]
+        assert report["id"] == report_id and report["target_group_id"] == gid
+        assert report["target_group"]["name"] == "Test group"
+        assert report["comment"] == "Test comment"
+        user_reports = "/api/v1/moderation/reports"
+        assert (await client.get(user_reports, headers=headers[2])).json() == []
+        assert (
+            await client.post(
+                f"{user_reports}/{report_id}/resolve", headers=headers[2], json={"action": "ban"}
+            )
+        ).status_code == 404
+        dismissed = await client.post(f"{report_queue}/{report_id}/dismiss", headers=headers[2])
+        assert dismissed.status_code == 200, dismissed.text
+        assert dismissed.json()["status"] == "dismissed"
+        assert (await client.get(report_queue, headers=headers[2])).json() == []
+        assert (await client.get(f"/api/v1/groups/{gid}", headers=headers[1])).status_code == 200
         assert (
             await client.post(f"/api/v1/moderation/groups/{gid}/approve", headers=headers[2])
         ).status_code == 409
