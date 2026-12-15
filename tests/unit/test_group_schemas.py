@@ -11,6 +11,9 @@ from app.schemas.group import CreateGroup
         {"name": "Test", "interest_id": 1, "new_interest": {"name": "New", "parent_id": 1}},
         {"name": " \x00 ", "interest_id": 1},
         {"name": " ", "interest_id": 1},
+        {"name": "Test", "interest_ids": []},
+        {"name": "Test", "interest_ids": [1, 1]},
+        {"name": "Test", "interest_id": 1, "interest_ids": [1, 2]},
     ],
 )
 def test_group_request_rejects_invalid_input(data):

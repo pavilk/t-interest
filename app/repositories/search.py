@@ -4,6 +4,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Group, GroupStatus, Interest, User
+from app.repositories.group import additional_interest_matches
 
 
 def _pattern(query: str) -> str:
@@ -36,6 +37,7 @@ class SqlSearchRepository:
         ).all()
 
     async def find_groups(self, query: str) -> Sequence[Group]:
+        pattern = _pattern(query)
         return (
             await self._session.scalars(
                 select(Group)
@@ -43,8 +45,9 @@ class SqlSearchRepository:
                 .where(
                     Group.status == GroupStatus.APPROVED,
                     or_(
-                        Group.name.ilike(_pattern(query), escape="\\"),
-                        Interest.name.ilike(_pattern(query), escape="\\"),
+                        Group.name.ilike(pattern, escape="\\"),
+                        Interest.name.ilike(pattern, escape="\\"),
+                        additional_interest_matches(Interest.name.ilike(pattern, escape="\\")),
                     ),
                 )
                 .order_by(Group.id)

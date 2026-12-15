@@ -42,6 +42,7 @@ class FakeGroupRepository:
         self.interests = interests
         self.users = users
         self.items: dict[int, Group] = {}
+        self.additional_interests: dict[int, list[int]] = {}
         self.members: dict[tuple[int, int], GroupMember] = {}
         self.recommendation_rows: list[Group] = []
         self.recommendation_args: tuple[int, set[int], set[int], int] | None = None
@@ -72,6 +73,9 @@ class FakeGroupRepository:
             ),
             None,
         )
+
+    async def add_interests(self, group_id: int, interest_ids: Sequence[int]) -> None:
+        self.additional_interests[group_id] = list(interest_ids)
 
     async def latest_request(self, interest_id: int) -> Group | None:
         return max(
@@ -106,6 +110,10 @@ class FakeGroupRepository:
                     for member in self.members.values()
                 ),
                 is_member=(group_id, user_id) in self.members,
+                additional_interests=[
+                    self.interests.items[interest_id]
+                    for interest_id in self.additional_interests.get(group_id, [])
+                ],
             )
             for group_id in group_ids
         }

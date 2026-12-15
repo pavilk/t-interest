@@ -7,8 +7,54 @@ from sqlalchemy import text
 from app.core import db
 from app.core.config import get_settings
 from app.main import create_app
+from tests.tokens import create_token
 
 pytestmark = pytest.mark.postgres
+
+
+async def test_multiple_interests_appear_in_group_cards_search_and_recommendations(
+    pg_data, settings, monkeypatch
+):
+    monkeypatch.setattr(db, "get_session_factory", lambda: pg_data)
+    async with pg_data.begin() as session:
+        await session.execute(text("UPDATE users SET survey_completed = true"))
+        await session.execute(text("UPDATE users SET role = 'moderator' WHERE id = 2"))
+        await session.execute(
+            text("INSERT INTO user_interests (user_id, interest_id) VALUES (2, 12)")
+        )
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
+    member = {"Authorization": f"Bearer {create_token(1, 'access', settings)}"}
+    moderator = {"Authorization": f"Bearer {create_token(2, 'access', settings)}"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        path = "/api/v1/groups"
+        invalid = await client.post(
+            path, headers=member, json={"name": "Клуб", "interest_ids": [11, 13]}
+        )
+        assert invalid.status_code == 404
+        response = await client.post(
+            path, headers=member, json={"name": "Клуб", "interest_ids": [11, 12]}
+        )
+        assert response.status_code == 201, response.text
+        group = response.json()
+        group_id = group["id"]
+        assert group["interest"]["id"] == 11
+        assert [interest["id"] for interest in group["interests"]] == [11, 12]
+        assert group["status"] == "pending"
+
+        recommendations = "/api/v1/recommendations/groups"
+        assert (await client.get(recommendations, headers=moderator)).json() == []
+        approved = await client.post(
+            f"/api/v1/moderation/groups/{group_id}/approve", headers=moderator
+        )
+        assert approved.status_code == 200, approved.text
+
+        recommended = await client.get(recommendations, headers=moderator)
+        assert [card["id"] for card in recommended.json()] == [group_id]
+        search = await client.get(
+            "/api/v1/search", headers=moderator, params={"type": "groups", "q": "Плавание"}
+        )
+        assert [card["id"] for card in search.json()["items"]] == [group_id]
 
 
 async def test_groups_full_lifecycle_and_retry(pg_factory, settings, monkeypatch):

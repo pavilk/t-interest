@@ -4,7 +4,13 @@ from app.models.auth_session import AuthSession
 from app.models.avatar import Avatar
 from app.models.base import Base
 from app.models.chat import Chat, ChatMember, ChatType, Message
-from app.models.group import Group, GroupMember, GroupMemberRole, GroupStatus
+from app.models.group import (
+    Group,
+    GroupAdditionalInterest,
+    GroupMember,
+    GroupMemberRole,
+    GroupStatus,
+)
 from app.models.match import Match, MatchStatus
 from app.models.report import Report, ReportStatus
 from app.models.survey import (
@@ -28,6 +34,7 @@ __all__ = [
     "ChatMember",
     "ChatType",
     "Group",
+    "GroupAdditionalInterest",
     "GroupMember",
     "GroupMemberRole",
     "GroupStatus",

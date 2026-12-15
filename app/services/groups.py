@@ -43,21 +43,7 @@ class GroupService:
         return group
 
     async def _card(self, group: Group, user_id: int) -> GroupOut:
-        interest = await self._interests.get(group.interest_id)
-        if interest is None:
-            raise NotFoundError("interest_not_found", "Интерес не найден")
-        return GroupOut(
-            id=group.id,
-            name=group.name,
-            description=group.description,
-            interest=GroupInterest.model_validate(interest),
-            created_by=group.created_by,
-            status=group.status,
-            reject_reason=group.reject_reason,
-            created_at=group.created_at,
-            members_count=await self._groups.count_members(group.id),
-            is_member=await self._groups.member(group.id, user_id) is not None,
-        )
+        return (await self.get_cards([group], user_id))[0]
 
     async def get_cards(self, groups: Sequence[Group], user_id: int) -> list[GroupOut]:
         details = await self._groups.card_details([group.id for group in groups], user_id)
@@ -66,12 +52,20 @@ class GroupService:
             detail = details.get(group.id)
             if detail is None:
                 raise NotFoundError("interest_not_found", "Интерес не найден")
+            interest = GroupInterest.model_validate(detail.interest)
             cards.append(
                 GroupOut(
                     id=group.id,
                     name=group.name,
                     description=group.description,
-                    interest=GroupInterest.model_validate(detail.interest),
+                    interest=interest,
+                    interests=[
+                        interest,
+                        *(
+                            GroupInterest.model_validate(value)
+                            for value in detail.additional_interests
+                        ),
+                    ],
                     created_by=group.created_by,
                     status=group.status,
                     reject_reason=group.reject_reason,
@@ -95,6 +89,7 @@ class GroupService:
     async def create_request(self, user_id: int, data: CreateGroup) -> GroupOut:
         await self._groups.lock_membership_users([user_id])
         await self._require_survey(user_id)
+        additional_interests: list[int] = []
         if data.new_interest is not None:
             new = data.new_interest
             parent = await self._interests.get(new.parent_id)
@@ -114,6 +109,16 @@ class GroupService:
                     raise ConflictError("interest_exists", "Интерес уже существует")
             else:
                 interest = await self._interests.add_pending(new.name, new.parent_id)
+        elif data.interest_ids is not None:
+            primary_id, *additional_interests = data.interest_ids
+            approved = {value.id: value for value in await self._interests.list_approved()}
+            if any(
+                (value := approved.get(interest_id)) is None
+                or (value.parent_id is not None and value.parent_id not in approved)
+                for interest_id in data.interest_ids
+            ):
+                raise NotFoundError("interest_not_found", "Интерес не найден")
+            interest = approved[primary_id]
         else:
             assert data.interest_id is not None
             interest = await self._interests.get(data.interest_id)
@@ -132,6 +137,8 @@ class GroupService:
                 status=GroupStatus.PENDING,
             )
         )
+        if additional_interests:
+            await self._groups.add_interests(group.id, additional_interests)
         return await self._card(group, user_id)
 
     async def approve(self, group_id: int, moderator_id: int) -> GroupOut:

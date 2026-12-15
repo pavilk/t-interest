@@ -23,7 +23,7 @@ class Group(Base):
 
     __tablename__ = "groups"
     __table_args__ = (
-        # одна активная (pending или approved) группа на интерес
+        # одна активная (pending или approved) группа на основной интерес
         Index(
             "uq_groups_active_interest",
             "interest_id",
@@ -42,6 +42,15 @@ class Group(Base):
     )
     reject_reason: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = created_at_column()
+
+
+class GroupAdditionalInterest(Base):
+    __tablename__ = "group_additional_interests"
+
+    group_id: Mapped[int] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    interest_id: Mapped[int] = mapped_column(ForeignKey("interests.id"), primary_key=True)
 
 
 class GroupMember(Base):

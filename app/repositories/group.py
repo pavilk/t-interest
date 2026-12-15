@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import case, delete, exists, func, or_, select, text
+from sqlalchemy import ColumnElement, case, delete, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -11,6 +11,7 @@ from app.models import (
     Chat,
     ChatMember,
     Group,
+    GroupAdditionalInterest,
     GroupMember,
     GroupMemberRole,
     GroupStatus,
@@ -18,6 +19,20 @@ from app.models import (
     User,
 )
 from app.repositories.interfaces import GroupCardDetailsView
+
+
+def additional_interest_matches(condition: ColumnElement[bool]) -> ColumnElement[bool]:
+    return (
+        select(GroupAdditionalInterest.group_id)
+        .join(Interest, Interest.id == GroupAdditionalInterest.interest_id)
+        .where(
+            GroupAdditionalInterest.group_id == Group.id,
+            Interest.is_approved,
+            condition,
+        )
+        .correlate(Group)
+        .exists()
+    )
 
 
 class SqlGroupRepository:
@@ -57,6 +72,12 @@ class SqlGroupRepository:
                 "group_exists_for_interest", "Для интереса уже есть активная группа"
             )
         return saved
+
+    async def add_interests(self, group_id: int, interest_ids: Sequence[int]) -> None:
+        await self._session.execute(
+            insert(GroupAdditionalInterest),
+            [{"group_id": group_id, "interest_id": interest_id} for interest_id in interest_ids],
+        )
 
     async def get_active_by_interest(self, interest_id: int) -> Group | None:
         return await self._session.scalar(
@@ -163,16 +184,24 @@ class SqlGroupRepository:
         membership = exists().where(
             GroupMember.group_id == Group.id, GroupMember.user_id == user_id
         )
+        additional = aliased(Interest)
         rows = await self._session.execute(
-            select(Group.id, Interest, func.coalesce(counts.c.members_count, 0), membership)
+            select(
+                Group.id, Interest, func.coalesce(counts.c.members_count, 0), membership, additional
+            )
             .join(Interest, Interest.id == Group.interest_id)
+            .outerjoin(GroupAdditionalInterest, GroupAdditionalInterest.group_id == Group.id)
+            .outerjoin(additional, additional.id == GroupAdditionalInterest.interest_id)
             .outerjoin(counts, counts.c.group_id == Group.id)
             .where(Group.id.in_(group_ids))
+            .order_by(additional.id)
         )
-        return {
-            group_id: GroupCardDetailsView(interest, count, is_member)
-            for group_id, interest, count, is_member in rows
-        }
+        details: dict[int, GroupCardDetailsView] = {}
+        for group_id, interest, count, is_member, extra in rows:
+            card = details.setdefault(group_id, GroupCardDetailsView(interest, count, is_member))
+            if extra is not None:
+                card.additional_interests.append(extra)
+        return details
 
     async def count_members(self, group_id: int) -> int:
         return int(
@@ -196,9 +225,23 @@ class SqlGroupRepository:
     async def recommend(
         self, user_id: int, interest_ids: set[int], category_ids: set[int], limit: int
     ) -> Sequence[Group]:
-        exact = Group.interest_id.in_(interest_ids | category_ids)
+        direct_ids = interest_ids | category_ids
         member = exists().where(GroupMember.group_id == Group.id, GroupMember.user_id == user_id)
         parent = aliased(Interest)
+        approved_roots = (
+            select(Interest.id)
+            .where(Interest.is_approved, Interest.parent_id.is_(None))
+            .correlate(None)
+        )
+        extra_valid = or_(Interest.parent_id.is_(None), Interest.parent_id.in_(approved_roots))
+        exact = or_(
+            Group.interest_id.in_(direct_ids),
+            additional_interest_matches(extra_valid & Interest.id.in_(direct_ids)),
+        )
+        category = or_(
+            Interest.parent_id.in_(category_ids),
+            additional_interest_matches(extra_valid & Interest.parent_id.in_(category_ids)),
+        )
         query = (
             select(Group)
             .join(Interest, Interest.id == Group.interest_id)
@@ -208,7 +251,7 @@ class SqlGroupRepository:
                 Interest.is_approved,
                 or_(Interest.parent_id.is_(None), parent.is_approved),
                 ~member,
-                or_(exact, Interest.parent_id.in_(category_ids)),
+                or_(exact, category),
             )
             .order_by(case((exact, 0), else_=1), Group.id)
             .limit(limit)

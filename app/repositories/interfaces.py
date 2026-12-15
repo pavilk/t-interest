@@ -11,7 +11,7 @@
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
@@ -238,6 +238,7 @@ class GroupCardDetailsView:
     interest: Interest
     members_count: int
     is_member: bool
+    additional_interests: list[Interest] = field(default_factory=list)
 
 
 class GroupRepository(Protocol):
@@ -252,6 +253,8 @@ class GroupRepository(Protocol):
     async def get(self, group_id: int, *, for_update: bool = False) -> Group | None: ...
 
     async def add(self, group: Group) -> Group: ...
+
+    async def add_interests(self, group_id: int, interest_ids: Sequence[int]) -> None: ...
 
     async def get_active_by_interest(self, interest_id: int) -> Group | None: ...
 
