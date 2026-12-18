@@ -4,7 +4,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alembic import command
-from app.models import AnswerOption, Interest, Question, User, UserAnswer, UserInterest
+from app.models import AnswerOption, Interest, Question, UserAnswer, UserInterest
 
 pytestmark = pytest.mark.postgres
 
@@ -149,7 +149,7 @@ async def test_upgrade_preserves_legacy_answers_and_completion(v2_factory):
         await session.execute(text("INSERT INTO user_interests VALUES(50,101)"))
         await migrate(session, "a739f6d21c08")
     async with v2_factory.begin() as session:
-        assert (await session.get(User, 50)).survey_completed is True
+        assert await session.scalar(text("SELECT survey_completed FROM users WHERE id=50")) is True
         assert len((await session.scalars(select(UserAnswer))).all()) == 1
         assert (await session.scalars(select(UserInterest))).all() == []
         assert not (await session.get(Question, 101)).is_active
@@ -174,13 +174,17 @@ async def test_upgrade_preserves_legacy_answers_and_completion(v2_factory):
 async def test_downgrade_refuses_to_delete_v2_answers(v2_factory):
     async with v2_factory.begin() as session:
         office = (await session.execute(text("SELECT id FROM offices LIMIT 1"))).scalar_one()
-        user = User(email="new@example.com", name="New", password_hash="unused", office_id=office)
-        session.add(user)
-        await session.flush()
+        user_id = await session.scalar(
+            text("""
+                INSERT INTO users(email,name,password_hash,office_id)
+                VALUES('new@example.com','New','unused',:office) RETURNING id
+            """),
+            {"office": office},
+        )
         question = (
             await session.scalars(select(Question).where(Question.code == "v2_about"))
         ).one()
-        session.add(UserAnswer(user_id=user.id, question_id=question.id, text_value="Keep me"))
+        session.add(UserAnswer(user_id=user_id, question_id=question.id, text_value="Keep me"))
     async with v2_factory.begin() as session:
         with pytest.raises(RuntimeError, match="restore a backup"):
             await migrate(session, "5f3ad79d9033", down=True)
@@ -211,11 +215,12 @@ async def test_downgrade_protects_changed_catalogue_and_groups(v2_factory, usage
                 text("UPDATE questions SET is_active=false WHERE code='v2_about'")
             )
         else:
-            user = User(
-                email="owner@example.com", name="Owner", password_hash="unused", office_id=1
+            user_id = await session.scalar(
+                text("""
+                    INSERT INTO users(email,name,password_hash,office_id)
+                    VALUES('owner@example.com','Owner','unused',1) RETURNING id
+                """)
             )
-            session.add(user)
-            await session.flush()
             leaf = (
                 await session.scalars(select(Interest).where(Interest.name == "Волейбол"))
             ).one()
@@ -224,7 +229,7 @@ async def test_downgrade_protects_changed_catalogue_and_groups(v2_factory, usage
                 INSERT INTO groups(name,description,interest_id,created_by,status)
                 VALUES('Test group','Test',:interest,:user,'pending')
             """),
-                {"interest": leaf.id, "user": user.id},
+                {"interest": leaf.id, "user": user_id},
             )
     async with v2_factory.begin() as session:
         with pytest.raises(RuntimeError, match="restore a backup"):

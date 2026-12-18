@@ -1,10 +1,10 @@
 import asyncio
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.errors import ConflictError
-from app.models import Avatar
+from app.models import Avatar, User
 from app.repositories.avatar import SqlAvatarRepository
 from app.repositories.user import SqlUserRepository
 from app.services.avatar import AvatarService
@@ -17,7 +17,6 @@ async def avatar_migration_data(pg_factory):
     from alembic.config import Config
 
     from alembic import command
-    from tests.postgres import populate
 
     async with pg_factory.begin() as session:
         connection = await session.connection()
@@ -28,9 +27,29 @@ async def avatar_migration_data(pg_factory):
             command.downgrade(config, "a739f6d21c08")
 
         await connection.run_sync(prepare)
-    # populate intentionally replaces the survey and removes its migration journal.
-    await populate(pg_factory)
+        # These tests deliberately use a historical schema, not the current User mapper.
+        await session.execute(text("INSERT INTO offices(id,city,name) VALUES(1,'Test','Fixture')"))
+        await session.execute(
+            text("""
+                INSERT INTO users(id,email,password_hash,name,office_id)
+                VALUES(1,'avatar@example.com','unused','Fixture',1)
+            """)
+        )
     return pg_factory
+
+
+class HistoricalAvatarUsers:
+    """Lock the historical row without selecting columns introduced by later migrations."""
+
+    def __init__(self, session):
+        self.session = session
+
+    async def get_by_id_for_update(self, user_id):
+        found = await self.session.scalar(
+            text("SELECT id FROM users WHERE id=:id AND NOT is_deleted FOR UPDATE"),
+            {"id": user_id},
+        )
+        return User(id=found) if found is not None else None
 
 
 async def test_avatar_storage_concurrency_and_rollback(pg_data):
@@ -70,7 +89,7 @@ async def test_avatar_migration_protects_photos_and_metadata_is_deferred(avatar_
     from alembic import command
 
     async with avatar_migration_data.begin() as session:
-        service = AvatarService(SqlAvatarRepository(session), SqlUserRepository(session))
+        service = AvatarService(SqlAvatarRepository(session), HistoricalAvatarUsers(session))
         avatar = await service.upload(1, b"processed-image")
     async with avatar_migration_data.begin() as session:
         repo = SqlAvatarRepository(session)
@@ -97,7 +116,7 @@ async def test_downgrade_waits_for_upload_before_checking_for_photos(avatar_migr
     from alembic import command
 
     async with avatar_migration_data() as uploading, avatar_migration_data() as observer:
-        service = AvatarService(SqlAvatarRepository(uploading), SqlUserRepository(uploading))
+        service = AvatarService(SqlAvatarRepository(uploading), HistoricalAvatarUsers(uploading))
         avatar = await service.upload(1, b"processed-image")
         started = asyncio.Event()
         downgrade_pid = None
