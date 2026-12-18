@@ -24,8 +24,8 @@ class Settings(BaseSettings):
     # чат и WebSocket
     ws_auth_timeout_seconds: float = 5
     ws_idle_timeout_seconds: float = 60
-    ws_send_timeout_seconds: float = Field(default=5, gt=0)
-    ws_close_timeout_seconds: float = Field(default=1, gt=0)
+    ws_send_timeout_seconds: float = Field(default=5, gt=0, allow_inf_nan=False)
+    ws_close_timeout_seconds: float = Field(default=1, gt=0, allow_inf_nan=False)
     ws_max_connections_per_user: int = 5
     ws_send_queue_size: int = 100
     chat_rate_per_second: float = 5
