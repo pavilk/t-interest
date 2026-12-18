@@ -2,15 +2,25 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from app.core.deps import ChatEventsDep, GroupRepositoryDep, SessionDep, UserRepositoryDep
+from app.core.deps import (
+    ChatEventsDep,
+    GroupRepositoryDep,
+    GroupServiceDep,
+    SessionDep,
+    UserRepositoryDep,
+)
 from app.repositories.report import SqlReportRepository
 from app.services.report import ReportService
 
 
 def get_report_service(
-    session: SessionDep, users: UserRepositoryDep, groups: GroupRepositoryDep, events: ChatEventsDep
+    session: SessionDep,
+    users: UserRepositoryDep,
+    groups: GroupRepositoryDep,
+    events: ChatEventsDep,
+    group_service: GroupServiceDep,
 ) -> ReportService:
-    return ReportService(SqlReportRepository(session), users, groups, events)
+    return ReportService(SqlReportRepository(session), users, groups, events, group_service)
 
 
 ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]

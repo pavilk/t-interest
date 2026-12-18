@@ -194,12 +194,16 @@ class SqlPushRepository:
         return job.id, job.lease_token
 
     async def delivery(self, job_id: UUID, token: UUID) -> tuple[PushSubscription, int] | None:
+        from app.models import Chat, ChatType, Group, GroupStatus
+
         now = datetime.now(UTC)
         row = (
             await self.session.execute(
                 select(PushSubscription, PushJob.expires_at)
                 .join(PushJob, PushJob.subscription_id == PushSubscription.id)
                 .join(Message, Message.id == PushJob.message_id)
+                .join(Chat, Chat.id == Message.chat_id)
+                .outerjoin(Group, Group.id == Chat.group_id)
                 .join(
                     ChatMember,
                     and_(
@@ -211,6 +215,7 @@ class SqlPushRepository:
                 .join(AuthSession, AuthSession.id == PushSubscription.session_id)
                 .where(
                     PushJob.id == job_id,
+                    or_(Chat.type == ChatType.DIRECT, Group.status == GroupStatus.APPROVED),
                     PushJob.lease_token == token,
                     PushJob.lease_until > now,
                     PushJob.expires_at > now,

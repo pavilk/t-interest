@@ -22,6 +22,7 @@ from app.models import (
     Avatar,
     ChatType,
     Group,
+    GroupChange,
     GroupMember,
     GroupMemberRole,
     GroupStatus,
@@ -43,6 +44,9 @@ class SearchRepository(Protocol):
 
 
 class UserRepository(Protocol):
+    async def list_banned(
+        self, limit: int, before_id: int | None, query: str
+    ) -> Sequence[User]: ...
     async def get_by_id(self, user_id: int) -> User | None: ...
 
     async def get_by_id_for_update(
@@ -126,6 +130,7 @@ class InterestRepository(Protocol):
 
 
 class MatchRepository(Protocol):
+    async def get_pair(self, user_a: int, user_b: int) -> Match | None: ...
     async def excluded_user_ids(self, user_id: int) -> set[int]: ...
 
     async def get_or_create_for_update(self, user_a: int, user_b: int) -> Match: ...
@@ -163,9 +168,12 @@ class ChatSummaryView:
     unread_count: int  # чужие сообщения с id > last_read_message_id
     last_read_message_id: int | None
     created_at: datetime
+    can_send: bool = True
+    group_avatar_version: int | None = None
 
 
 class ChatRepository(Protocol):
+    async def can_send(self, chat_id: int) -> bool: ...
     # чтение чатов
     async def get_user_chat(self, user_id: int, chat_id: int) -> ChatSummaryView | None:
         """None, если чата нет или пользователь в нём не состоит."""
@@ -239,9 +247,20 @@ class GroupCardDetailsView:
     members_count: int
     is_member: bool
     additional_interests: list[Interest] = field(default_factory=list)
+    my_role: GroupMemberRole | None = None
+    chat_id: int | None = None
 
 
 class GroupRepository(Protocol):
+    async def lock_interests(self, interest_ids: Sequence[int]) -> None: ...
+    async def list_members(
+        self, group_id: int, limit: int, after_id: int
+    ) -> Sequence[tuple[int, GroupMemberRole]]: ...
+    async def add_change(self, change: GroupChange) -> GroupChange: ...
+    async def get_change(self, change_id: int) -> GroupChange | None: ...
+    async def latest_change(self, group_id: int) -> GroupChange | None: ...
+    async def pending_changes(self, limit: int, before_id: int | None) -> Sequence[GroupChange]: ...
+    async def replace_interests(self, group_id: int, ids: Sequence[int]) -> None: ...
     async def membership_user_ids(self, group_id: int) -> Sequence[int]: ...
 
     async def reconcile_approval_members(

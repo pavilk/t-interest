@@ -19,3 +19,11 @@ class PersonRecommendationOut(BaseModel):
 class LikeOut(BaseModel):
     matched: Literal[True] = True
     chat_id: int
+
+
+class RelationshipOut(BaseModel):
+    version: int = 0
+    state: Literal["none", "active", "removed"]
+    chat_id: int | None = None
+    my_consent: bool = False
+    peer_consent: bool = False

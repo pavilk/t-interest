@@ -7,6 +7,7 @@ from app.core.report_deps import ReportServiceDep
 from app.models import ReportStatus
 from app.schemas.errors import error_responses
 from app.schemas.report import (
+    BannedUserOut,
     CreatedReport,
     CreateGroupReport,
     CreateReport,
@@ -16,6 +17,35 @@ from app.schemas.report import (
 )
 
 router = APIRouter(tags=["reports"], responses=error_responses(401, 403))
+
+
+@router.post("/moderation/group-reports/{report_id}/close", responses=error_responses(404, 409))
+async def close_group_report(
+    report_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    user: Moderator,
+    service: ReportServiceDep,
+) -> GroupReportOut:
+    return await service.close_group_report(report_id, user.id)
+
+
+@router.get("/moderation/banned-users")
+async def banned_users(
+    user: Moderator,
+    service: ReportServiceDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    before_id: Annotated[int | None, Query(ge=1, le=2_147_483_647)] = None,
+    q: Annotated[str, Query(max_length=100, pattern=r"^[^\x00]*$")] = "",
+) -> list[BannedUserOut]:
+    return await service.banned_users(limit, before_id, q)
+
+
+@router.post("/moderation/users/{user_id}/unban", status_code=204, responses=error_responses(404))
+async def unban(
+    user_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    user: Moderator,
+    service: ReportServiceDep,
+) -> None:
+    await service.unban(user_id, user.id)
 
 
 @router.post(

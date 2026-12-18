@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,19 @@ from app.repositories.web_push import SqlPushRepository
 class SqlUserRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def list_banned(self, limit: int, before_id: int | None, query: str) -> Sequence[User]:
+        stmt = select(User).where(User.banned_at.is_not(None), User.is_deleted.is_(False))
+        if before_id is not None:
+            stmt = stmt.where(User.id < before_id)
+        if query:
+            escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            stmt = stmt.where(
+                (User.name + " " + func.coalesce(User.last_name, "")).ilike(
+                    f"%{escaped}%", escape="\\"
+                )
+            )
+        return (await self._session.scalars(stmt.order_by(User.id.desc()).limit(limit))).all()
 
     async def get_by_id(self, user_id: int) -> User | None:
         return await self._session.scalar(

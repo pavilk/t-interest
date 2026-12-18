@@ -121,6 +121,35 @@ async def test_chunked_upload_size_limit(client):
     assert response.status_code == 413
 
 
+@pytest.mark.parametrize("prefix", ["", "/mounted"])
+async def test_group_change_body_limit_is_applied_before_multipart_parsing(prefix):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api.upload_limit import AvatarUploadLimit
+
+    app = FastAPI()
+    app.add_middleware(AvatarUploadLimit)
+
+    @app.post("/api/v1/groups/{group_id}/changes", status_code=204)
+    async def accept_upload(group_id: str) -> None:
+        pass
+
+    if prefix:
+        mounted = FastAPI()
+        mounted.mount(prefix, app)
+        app = mounted
+
+    async def chunks():
+        for _ in range(6):
+            yield b"x" * (1024 * 1024)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(prefix + "/api/v1/groups/701/changes", content=chunks())
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "avatar_too_large"
+
+
 @pytest.mark.parametrize("prefix", ["/mounted", "/mounted/nested"])
 async def test_upload_body_limit_applies_under_mount(prefix):
     from fastapi import FastAPI

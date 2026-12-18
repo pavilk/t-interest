@@ -3,7 +3,8 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.models import GroupStatus
+from app.models import GroupMemberRole, GroupStatus
+from app.schemas.user import PublicIdentityOut
 
 PositiveId = Annotated[int, Field(ge=1, le=2_147_483_647)]
 Name = Annotated[
@@ -79,6 +80,44 @@ class GroupOut(BaseModel):
     created_at: datetime
     members_count: int
     is_member: bool
+    my_role: GroupMemberRole | None = None
+    chat_id: int | None = None
+    avatar_url: str | None = None
+    version: int = 0
+
+
+class GroupChangeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Name
+    description: Description = ""
+    interest_ids: Annotated[list[PositiveId], Field(min_length=1, max_length=100)]
+    expected_version: Annotated[int, Field(ge=0)] = 0
+    remove_avatar: bool = False
+
+    @model_validator(mode="after")
+    def unique_interests(self) -> Self:
+        if len(set(self.interest_ids)) != len(self.interest_ids):
+            raise ValueError("Интересы не должны повторяться")
+        return self
+
+
+class GroupChangeOut(BaseModel):
+    id: int
+    group_id: int
+    author_id: int
+    base_version: int
+    name: str
+    description: str
+    interest_ids: list[int]
+    avatar_url: str | None
+    status: str
+    reject_reason: str | None
+    created_at: datetime
+
+
+class GroupMemberOut(BaseModel):
+    user: PublicIdentityOut
+    role: GroupMemberRole
 
 
 class JoinGroupOut(BaseModel):

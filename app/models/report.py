@@ -12,6 +12,7 @@ class ReportStatus(StrEnum):
     PENDING = "pending"
     DISMISSED = "dismissed"
     BANNED = "banned"
+    CLOSED = "closed"
 
 
 class Report(Base):

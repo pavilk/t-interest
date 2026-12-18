@@ -1,7 +1,8 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import ForeignKey, Index, String, text
+from sqlalchemy import ForeignKey, Index, LargeBinary, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, created_at_column, str_enum
@@ -11,6 +12,7 @@ class GroupStatus(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    CLOSED = "closed"
 
 
 class GroupMemberRole(StrEnum):
@@ -41,6 +43,34 @@ class Group(Base):
         str_enum(GroupStatus, "group_status"), server_default=GroupStatus.PENDING.value
     )
     reject_reason: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = created_at_column()
+    version: Mapped[int] = mapped_column(server_default="0")
+    avatar_image: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+
+class GroupChange(Base):
+    __tablename__ = "group_changes"
+    __table_args__ = (
+        Index(
+            "uq_group_changes_pending",
+            "group_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    base_version: Mapped[int]
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(String(1000))
+    interest_ids: Mapped[list[int]] = mapped_column(JSONB)
+    avatar_changed: Mapped[bool] = mapped_column(server_default="false")
+    avatar_image: Mapped[bytes | None] = mapped_column(LargeBinary)
+    status: Mapped[str] = mapped_column(String(20), server_default="pending")
+    reject_reason: Mapped[str | None] = mapped_column(String(500))
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = created_at_column()
 
 

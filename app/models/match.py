@@ -30,6 +30,10 @@ class Match(Base):
     user_a_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     user_b_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     score: Mapped[float]
+    is_removed: Mapped[bool] = mapped_column(server_default="false")
+    relationship_version: Mapped[int] = mapped_column(server_default="0")
+    a_restore_consent: Mapped[bool] = mapped_column(server_default="false")
+    b_restore_consent: Mapped[bool] = mapped_column(server_default="false")
     a_status: Mapped[MatchStatus] = mapped_column(
         str_enum(MatchStatus, "match_status"), server_default=MatchStatus.PENDING.value
     )

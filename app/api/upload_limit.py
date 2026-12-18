@@ -1,5 +1,7 @@
 """Bound avatar request bodies before multipart parsing, including chunked uploads."""
 
+import re
+
 from starlette._utils import get_route_path
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -17,7 +19,10 @@ class AvatarUploadLimit:
         if (
             scope["type"] != "http"
             or scope["method"] != "POST"
-            or get_route_path(scope) != "/api/v1/me/avatars"
+            or not (
+                get_route_path(scope) == "/api/v1/me/avatars"
+                or re.fullmatch(r"/api/v1/groups/[^/]+/changes", get_route_path(scope))
+            )
         ):
             await self.app(scope, receive, send)
             return

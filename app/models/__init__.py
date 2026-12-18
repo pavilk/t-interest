@@ -7,6 +7,7 @@ from app.models.chat import Chat, ChatMember, ChatType, Message
 from app.models.group import (
     Group,
     GroupAdditionalInterest,
+    GroupChange,
     GroupMember,
     GroupMemberRole,
     GroupStatus,
@@ -35,6 +36,7 @@ __all__ = [
     "ChatType",
     "Group",
     "GroupAdditionalInterest",
+    "GroupChange",
     "GroupMember",
     "GroupMemberRole",
     "GroupStatus",

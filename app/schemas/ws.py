@@ -88,6 +88,11 @@ class ChatRemovedFrame(BaseModel):
     chat_id: int
 
 
+class ChatChangedFrame(BaseModel):
+    type: Literal["chat_changed"] = "chat_changed"
+    chat_id: int
+
+
 class ErrorFrame(BaseModel):
     """Ошибка обработки фрейма; соединение остаётся открытым."""
 
@@ -109,6 +114,7 @@ ServerFrame = Annotated[
     | ReadSyncFrame
     | ChatCreatedFrame
     | ChatRemovedFrame
+    | ChatChangedFrame
     | ErrorFrame
     | PongFrame,
     Field(discriminator="type"),

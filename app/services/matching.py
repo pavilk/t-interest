@@ -1,7 +1,7 @@
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
-from app.models import MatchStatus
+from app.models import Match, MatchStatus
 from app.repositories.interfaces import MatchRepository
-from app.schemas.matching import LikeOut, PersonRecommendationOut
+from app.schemas.matching import LikeOut, PersonRecommendationOut, RelationshipOut
 from app.schemas.survey import MatchingProfile
 from app.schemas.user import PublicProfile
 from app.services.chat import ChatService
@@ -44,6 +44,10 @@ class MatchingService:
     async def like(self, user_id: int, target_id: int) -> LikeOut:
         await self._validate_target(user_id, target_id)
         pair = await self._matches.get_or_create_for_update(user_id, target_id)
+        if pair.is_removed:
+            raise ConflictError(
+                "mutual_restore_required", "Для восстановления нужно согласие обоих"
+            )
         if MatchStatus.ACCEPTED not in (pair.a_status, pair.b_status):
             profiles = await self._survey.get_matching_profile([user_id, target_id])
             if user_id not in profiles or target_id not in profiles:
@@ -74,6 +78,75 @@ class MatchingService:
         await self._identity.lock_active_users([user_id, target_id])
         if not await self._identity.has_completed_survey(target_id):
             raise ConflictError("target_survey_required", "Пользователь ещё не заполнил анкету")
+
+    async def relationship(self, user_id: int, target_id: int) -> RelationshipOut:
+        await self._validate_target(user_id, target_id)
+        pair = await self._matches.get_pair(user_id, target_id)
+        if pair is None or MatchStatus.ACCEPTED not in (pair.a_status, pair.b_status):
+            return RelationshipOut(state="none")
+        return await self._relationship_out(pair, user_id)
+
+    async def remove(
+        self, user_id: int, target_id: int, expected_version: int | None = None
+    ) -> None:
+        await self._validate_target(user_id, target_id)
+        pair = await self._matches.get_or_create_for_update(user_id, target_id)
+        if MatchStatus.ACCEPTED not in (pair.a_status, pair.b_status):
+            raise ConflictError("not_connected", "Пара ещё не создана")
+        version = pair.relationship_version or 0
+        if expected_version is not None and expected_version != version:
+            if pair.is_removed and expected_version + 1 == version:
+                return
+            raise ConflictError(
+                "stale_relationship", "Состояние пары изменилось, обновите страницу"
+            )
+        if not pair.is_removed:
+            pair.is_removed = True
+            pair.relationship_version = version + 1
+            pair.a_restore_consent = pair.b_restore_consent = False
+        chat_id = await self._chat.ensure_direct_chat(pair.user_a_id, pair.user_b_id)
+        await self._chat.relationship_changed(chat_id)
+
+    async def restore(
+        self, user_id: int, target_id: int, *, expected_version: int, cancel: bool = False
+    ) -> RelationshipOut:
+        await self._validate_target(user_id, target_id)
+        pair = await self._matches.get_or_create_for_update(user_id, target_id)
+        if MatchStatus.ACCEPTED not in (pair.a_status, pair.b_status):
+            raise ConflictError("not_connected", "Пара ещё не создана")
+        if pair.is_removed:
+            if expected_version != pair.relationship_version:
+                raise ConflictError(
+                    "stale_relationship", "Предложение изменилось, обновите страницу"
+                )
+            if cancel:
+                pair.a_restore_consent = pair.b_restore_consent = False
+                pair.relationship_version += 1
+            elif user_id == pair.user_a_id:
+                pair.a_restore_consent = True
+            else:
+                pair.b_restore_consent = True
+            if pair.a_restore_consent and pair.b_restore_consent:
+                pair.is_removed = False
+                pair.relationship_version += 1
+                pair.a_restore_consent = pair.b_restore_consent = False
+        result = await self._relationship_out(pair, user_id)
+        assert result.chat_id is not None
+        await self._chat.relationship_changed(result.chat_id)
+        return result
+
+    async def _relationship_out(self, pair: Match, viewer_id: int) -> RelationshipOut:
+        return RelationshipOut(
+            version=pair.relationship_version or 0,
+            state="removed" if pair.is_removed else "active",
+            chat_id=await self._chat.ensure_direct_chat(pair.user_a_id, pair.user_b_id),
+            my_consent=bool(
+                pair.a_restore_consent if viewer_id == pair.user_a_id else pair.b_restore_consent
+            ),
+            peer_consent=bool(
+                pair.b_restore_consent if viewer_id == pair.user_a_id else pair.a_restore_consent
+            ),
+        )
 
     async def recommend_people(self, user_id: int, limit: int) -> list[PersonRecommendationOut]:
         excluded = await self._matches.excluded_user_ids(user_id)

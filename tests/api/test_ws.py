@@ -449,3 +449,24 @@ def test_openapi_contains_ws_frames(client: TestClient) -> None:
 
     assert {"ClientFrame", "ServerFrame", "SendFrame", "AckFrame", "MessageOut"} <= set(schemas)
     assert schemas["ServerFrame"]["discriminator"]["propertyName"] == "type"
+
+
+def test_chat_changed_broadcasts_to_all_participant_tabs(client, connect, chat_id):
+    from app.services.notifier import ChatChanged
+
+    first, second, peer = connect(ANYA), connect(ANYA), connect(BORIS)
+    client.app.state.connections.publish(ChatChanged(chat_id, (ANYA, BORIS)))
+    for socket in (first, second, peer):
+        assert socket.receive_json() == {"type": "chat_changed", "chat_id": chat_id}
+
+
+def test_ws_send_respects_readonly_chat(connect, chats, chat_id, monkeypatch):
+    async def readonly(chat_id):
+        return False
+
+    monkeypatch.setattr(chats, "can_send", readonly)
+    socket = connect(ANYA)
+    socket.send_json(send_frame(chat_id, "Must not be stored"))
+    frame = socket.receive_json()
+    assert frame["type"] == "error" and frame["code"] == "chat_read_only"
+    assert not chats.messages

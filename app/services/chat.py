@@ -16,6 +16,7 @@ from app.schemas.chat import (
 )
 from app.services.avatar import AvatarService
 from app.services.notifier import (
+    ChatChanged,
     ChatCreated,
     ChatEventSink,
     ChatRemoved,
@@ -123,6 +124,8 @@ class ChatService:
         await self._chats.lock_chat(chat_id)
         # Выход из группы мог завершиться, пока отправитель ждал блокировку.
         await self._require_member(chat_id, user_id)
+        if not await self._chats.can_send(chat_id):
+            raise ConflictError("chat_read_only", "Чат доступен только для чтения")
         message, created = await self._chats.add_message(chat_id, user_id, text, client_msg_id)
         if not created:  # гонка двух одинаковых send: второй получает уже созданное
             return _to_message(_same_chat(message, chat_id))
@@ -201,6 +204,17 @@ class ChatService:
         if not await self._chats.is_member(chat_id, user_id):
             raise _chat_not_found()
 
+    async def relationship_changed(self, chat_id: int) -> None:
+        await self._chats.lock_chat(chat_id)
+        self._events.add(ChatChanged(chat_id, tuple(await self._chats.list_member_ids(chat_id))))
+
+    async def group_changed(self, group_id: int, *, closed: bool = False) -> None:
+        chat_id = await self._chats.get_group_chat_id(group_id)
+        if chat_id is not None:
+            await self._chats.lock_chat(chat_id)
+            recipients = tuple(await self._chats.list_member_ids(chat_id))
+            self._events.add((ChatRemoved if closed else ChatChanged)(chat_id, recipients))
+
 
 def _chat_not_found() -> NotFoundError:
     return NotFoundError("chat_not_found", "Чат не найден")
@@ -236,6 +250,10 @@ def _to_chat(chat: ChatSummaryView) -> ChatOut:
     else:
         title = chat.group_name or ""
     return ChatOut(
+        can_send=chat.can_send,
+        avatar_url=f"/api/v1/groups/{chat.group_id}/avatar/image?v={chat.group_avatar_version}"
+        if chat.group_id is not None and chat.group_avatar_version is not None
+        else None,
         id=chat.id,
         type=chat.type,
         title=title,

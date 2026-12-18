@@ -46,6 +46,19 @@ class FakeSearchRepository:
 
 
 class FakeUserRepository:
+    async def list_banned(self, limit, before_id, query):
+        return sorted(
+            (
+                u
+                for u in self.items.values()
+                if not u.is_deleted
+                and u.banned_at is not None
+                and (before_id is None or u.id < before_id)
+                and query.casefold() in f"{u.name} {u.last_name or ''}".casefold()
+            ),
+            key=lambda u: -u.id,
+        )[:limit]
+
     def __init__(self) -> None:
         self.items: dict[int, User] = {}
         self.auth_sessions: dict[UUID, AuthSession] = {}
@@ -248,6 +261,10 @@ class FakeInterestRepository:
 
 
 class FakeMatchRepository:
+    async def get_pair(self, user_a, user_b):
+        a, b = sorted((user_a, user_b))
+        return next((m for m in self.items if (m.user_a_id, m.user_b_id) == (a, b)), None)
+
     def __init__(self, matches: Sequence[Match] = ()) -> None:
         self.items = list(matches)
 
@@ -292,6 +309,9 @@ class FakeChat:
 
 class FakeChatRepository:
     """Та же семантика, что у SqlChatRepository: идемпотентность, курсоры, unread."""
+
+    async def can_send(self, chat_id: int) -> bool:
+        return chat_id in self.chats
 
     def __init__(
         self, user_names: dict[int, str] | None = None, group_names: dict[int, str] | None = None

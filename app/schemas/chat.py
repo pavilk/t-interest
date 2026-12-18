@@ -41,6 +41,8 @@ class ChatOut(BaseModel):
     unread_count: int
     last_read_message_id: int | None
     created_at: datetime
+    can_send: bool = True
+    avatar_url: str | None = None
 
 
 class MessagePage(BaseModel):

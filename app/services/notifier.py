@@ -37,12 +37,18 @@ class ChatRemoved:
 
 
 @dataclass(frozen=True)
+class ChatChanged:
+    chat_id: int
+    user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class SessionRevoked:
     user_id: int
     session_id: UUID | None = None
 
 
-ChatEvent = MessageCreated | ReadUpdated | ChatCreated | ChatRemoved | SessionRevoked
+ChatEvent = MessageCreated | ReadUpdated | ChatCreated | ChatRemoved | ChatChanged | SessionRevoked
 
 
 class ChatEventSink(Protocol):

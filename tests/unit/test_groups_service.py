@@ -24,7 +24,7 @@ from app.schemas.group import CreateGroup, NewInterest
 from app.services.chat import ChatService
 from app.services.groups import GroupService
 from app.services.identity import IdentityService
-from app.services.notifier import ChatCreated, ChatRemoved
+from app.services.notifier import ChatChanged, ChatCreated, ChatRemoved
 from app.services.survey import SurveyService
 from tests.fakes.repositories import (
     FakeChatEventSink,
@@ -38,6 +38,9 @@ from tests.fakes.repositories import (
 
 
 class FakeGroupRepository:
+    async def lock_interests(self, interest_ids: Sequence[int]) -> None:
+        pass
+
     def __init__(self, interests: FakeInterestRepository, users: FakeUserRepository) -> None:
         self.interests = interests
         self.users = users
@@ -216,7 +219,9 @@ async def test_visibility_hides_unapproved_groups_from_peers(
 ) -> None:
     group = await pending(ctx)
     group.status = status
-    if status != GroupStatus.APPROVED and viewer == 2:
+    if (status != GroupStatus.APPROVED and viewer == 2) or (
+        status == GroupStatus.CLOSED and viewer == 1
+    ):
         with pytest.raises(NotFoundError) as exc:
             await ctx.service.get(group.id, ctx.users.items[viewer])
         assert exc.value.code == "group_not_found"
@@ -406,7 +411,9 @@ async def test_join_and_leave_sync_group_chat_membership_and_events(ctx: Context
     assert await ctx.chats.list_member_ids(chat_id) == [1]
     assert ctx.events.events == [
         ChatCreated(chat_id=chat_id, user_ids=(2,)),
+        ChatChanged(chat_id=chat_id, user_ids=(1, 2)),
         ChatRemoved(chat_id=chat_id, user_ids=(2,)),
+        ChatChanged(chat_id=chat_id, user_ids=(1,)),
     ]
 
 

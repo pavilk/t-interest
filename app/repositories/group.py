@@ -12,6 +12,7 @@ from app.models import (
     ChatMember,
     Group,
     GroupAdditionalInterest,
+    GroupChange,
     GroupMember,
     GroupMemberRole,
     GroupStatus,
@@ -38,6 +39,65 @@ def additional_interest_matches(condition: ColumnElement[bool]) -> ColumnElement
 class SqlGroupRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def lock_interests(self, interest_ids: Sequence[int]) -> None:
+        for interest_id in sorted(set(interest_ids)):
+            await self._session.execute(select(func.pg_advisory_xact_lock(7623002, interest_id)))
+
+    async def list_members(
+        self, group_id: int, limit: int, after_id: int
+    ) -> Sequence[tuple[int, GroupMemberRole]]:
+        rows = await self._session.execute(
+            select(GroupMember.user_id, GroupMember.role)
+            .join(User, User.id == GroupMember.user_id)
+            .where(
+                GroupMember.group_id == group_id,
+                User.is_deleted.is_(False),
+                GroupMember.user_id > after_id,
+            )
+            .order_by(GroupMember.user_id)
+            .limit(limit)
+        )
+        return [(uid, role) for uid, role in rows]
+
+    async def add_change(self, change: GroupChange) -> GroupChange:
+        self._session.add(change)
+        await self._session.flush()
+        return change
+
+    async def get_change(self, change_id: int) -> GroupChange | None:
+        return await self._session.scalar(
+            select(GroupChange)
+            .where(GroupChange.id == change_id)
+            .execution_options(populate_existing=True)
+        )
+
+    async def latest_change(self, group_id: int) -> GroupChange | None:
+        return await self._session.scalar(
+            select(GroupChange)
+            .where(GroupChange.group_id == group_id)
+            .order_by(GroupChange.id.desc())
+            .limit(1)
+        )
+
+    async def pending_changes(self, limit: int, before_id: int | None) -> Sequence[GroupChange]:
+        stmt = (
+            select(GroupChange)
+            .join(Group)
+            .where(GroupChange.status == "pending", Group.status == GroupStatus.APPROVED)
+        )
+        if before_id is not None:
+            stmt = stmt.where(GroupChange.id < before_id)
+        return (
+            await self._session.scalars(stmt.order_by(GroupChange.id.desc()).limit(limit))
+        ).all()
+
+    async def replace_interests(self, group_id: int, ids: Sequence[int]) -> None:
+        await self._session.execute(
+            delete(GroupAdditionalInterest).where(GroupAdditionalInterest.group_id == group_id)
+        )
+        if ids:
+            await self.add_interests(group_id, ids)
 
     async def lock_membership_users(self, user_ids: Sequence[int]) -> None:
         # Account deletion takes this same transaction gate before scanning groups.
@@ -185,9 +245,21 @@ class SqlGroupRepository:
             GroupMember.group_id == Group.id, GroupMember.user_id == user_id
         )
         additional = aliased(Interest)
+        role = (
+            select(GroupMember.role)
+            .where(GroupMember.group_id == Group.id, GroupMember.user_id == user_id)
+            .scalar_subquery()
+        )
+        chat_id = select(Chat.id).where(Chat.group_id == Group.id).scalar_subquery()
         rows = await self._session.execute(
             select(
-                Group.id, Interest, func.coalesce(counts.c.members_count, 0), membership, additional
+                Group.id,
+                Interest,
+                func.coalesce(counts.c.members_count, 0),
+                membership,
+                additional,
+                role,
+                chat_id,
             )
             .join(Interest, Interest.id == Group.interest_id)
             .outerjoin(GroupAdditionalInterest, GroupAdditionalInterest.group_id == Group.id)
@@ -197,8 +269,11 @@ class SqlGroupRepository:
             .order_by(additional.id)
         )
         details: dict[int, GroupCardDetailsView] = {}
-        for group_id, interest, count, is_member, extra in rows:
-            card = details.setdefault(group_id, GroupCardDetailsView(interest, count, is_member))
+        for group_id, interest, count, is_member, extra, my_role, chat in rows:
+            card = details.setdefault(
+                group_id,
+                GroupCardDetailsView(interest, count, is_member, my_role=my_role, chat_id=chat),
+            )
             if extra is not None:
                 card.additional_interests.append(extra)
         return details

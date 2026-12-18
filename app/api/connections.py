@@ -12,8 +12,15 @@ from uuid import UUID
 from fastapi import WebSocket
 from pydantic import BaseModel
 
-from app.schemas.ws import ChatCreatedFrame, ChatRemovedFrame, MessageFrame, ReadSyncFrame
+from app.schemas.ws import (
+    ChatChangedFrame,
+    ChatCreatedFrame,
+    ChatRemovedFrame,
+    MessageFrame,
+    ReadSyncFrame,
+)
 from app.services.notifier import (
+    ChatChanged,
     ChatCreated,
     ChatEvent,
     ChatRemoved,
@@ -133,6 +140,8 @@ class ConnectionManager:
                 recipients = (user_id,)
             case ChatCreated(chat_id=chat_id, user_ids=recipients):
                 frame = ChatCreatedFrame(chat_id=chat_id)
+            case ChatChanged(chat_id=chat_id, user_ids=recipients):
+                frame = ChatChangedFrame(chat_id=chat_id)
             case ChatRemoved(chat_id=chat_id, user_ids=recipients):
                 frame = ChatRemovedFrame(chat_id=chat_id)
         text = frame.model_dump_json()  # один раз на событие, а не на соединение

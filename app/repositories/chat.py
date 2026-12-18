@@ -3,12 +3,12 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, and_, delete, exists, func, or_, select, true, update
+from sqlalchemy import Select, String, and_, case, delete, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.models import Chat, ChatMember, ChatType, Group, GroupStatus, Message, User
+from app.models import Chat, ChatMember, ChatType, Group, GroupStatus, Match, Message, User
 from app.repositories.interfaces import ChatSummaryView, MessageView, UserBriefView
 
 
@@ -23,6 +23,20 @@ class SqlChatRepository:
         self._session = session
 
     # --- чтение чатов ---
+
+    @staticmethod
+    def _removed_pair() -> Any:
+        return exists().where(
+            Chat.direct_key == (Match.user_a_id.cast(String) + ":" + Match.user_b_id.cast(String)),
+            Match.is_removed,
+        )
+
+    async def can_send(self, chat_id: int) -> bool:
+        return bool(
+            await self._session.scalar(
+                select(~self._removed_pair()).select_from(Chat).where(Chat.id == chat_id)
+            )
+        )
 
     async def get_user_chat(self, user_id: int, chat_id: int) -> ChatSummaryView | None:
         rows = await self._session.execute(self._summaries(user_id).where(Chat.id == chat_id))
@@ -232,7 +246,11 @@ class SqlChatRepository:
                 Chat.type,
                 Chat.group_id,
                 Chat.created_at,
+                (~SqlChatRepository._removed_pair()).label("can_send"),
                 Group.name.label("group_name"),
+                case((Group.avatar_image.is_not(None), Group.version), else_=None).label(
+                    "group_avatar_version"
+                ),
                 peer.id.label("peer_id"),
                 peer.name.label("peer_name"),
                 me.last_read_message_id,
@@ -306,6 +324,8 @@ def _to_summary(row: Any) -> ChatSummaryView:
             client_msg_id=row.msg_client_msg_id,
         )
     return ChatSummaryView(
+        group_avatar_version=row.group_avatar_version,
+        can_send=row.can_send,
         id=row.id,
         type=row.type,
         group_id=row.group_id,

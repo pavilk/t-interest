@@ -186,8 +186,9 @@ def get_group_service(
     users: UserRepositoryDep,
     chats: ChatServiceDep,
     survey: SurveyServiceDep,
+    identity: IdentityServiceDep,
 ) -> GroupService:
-    return GroupService(groups, interests, users, chats, survey)
+    return GroupService(groups, interests, users, chats, survey, identity)
 
 
 GroupServiceDep = Annotated[GroupService, Depends(get_group_service)]

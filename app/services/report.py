@@ -4,6 +4,7 @@ from app.core.errors import ConflictError, DomainValidationError, NotFoundError
 from app.models import GroupStatus, Report, ReportStatus, UserRole
 from app.repositories.interfaces import GroupRepository, ReportRepository, UserRepository
 from app.schemas.report import (
+    BannedUserOut,
     CreatedReport,
     CreateGroupReport,
     CreateReport,
@@ -11,6 +12,7 @@ from app.schemas.report import (
     ReportOut,
     ResolveReport,
 )
+from app.services.groups import GroupService
 from app.services.identity import require_moderator, require_unbanned
 from app.services.notifier import ChatEventSink, SessionRevoked
 
@@ -22,11 +24,51 @@ class ReportService:
         users: UserRepository,
         groups: GroupRepository,
         events: ChatEventSink,
+        group_service: GroupService | None = None,
     ) -> None:
         self._reports = reports
         self._users = users
         self._groups = groups
         self._events = events
+        self._group_service = group_service
+
+    async def close_group_report(self, report_id: int, moderator_id: int) -> GroupReportOut:
+        report = await self._reports.get_for_update(report_id, group=True)
+        if report is None or report.target_group_id is None:
+            raise NotFoundError("report_not_found", "Жалоба не найдена")
+        if report.status != ReportStatus.PENDING:
+            raise ConflictError("report_not_pending", "Жалоба уже рассмотрена")
+        assert self._group_service is not None
+        moderator = await self._users.get_by_id(moderator_id)
+        if moderator is None:
+            raise NotFoundError("user_not_found", "Пользователь не найден")
+        require_moderator(moderator)
+        await self._group_service.close(report.target_group_id, moderator_id)
+        report.status = ReportStatus.CLOSED
+        report.resolved_at = datetime.now(UTC)
+        report.resolved_by = moderator_id
+        return GroupReportOut.model_validate(report)
+
+    async def banned_users(
+        self, limit: int, before_id: int | None, query: str
+    ) -> list[BannedUserOut]:
+        return [
+            BannedUserOut.model_validate(u)
+            for u in await self._users.list_banned(limit, before_id, query.strip())
+        ]
+
+    async def unban(self, target_id: int, moderator_id: int) -> None:
+        users = {
+            uid: await self._users.get_by_id_for_update(uid, no_key_update=True)
+            for uid in sorted({target_id, moderator_id})
+        }
+        moderator = users[moderator_id]
+        target = users[target_id]
+        if moderator is None or target is None:
+            raise NotFoundError("user_not_found", "Пользователь не найден")
+        require_unbanned(moderator)
+        require_moderator(moderator)
+        target.banned_at = None
 
     async def create(self, reporter_id: int, data: CreateReport) -> CreatedReport:
         if reporter_id == data.target_user_id:
