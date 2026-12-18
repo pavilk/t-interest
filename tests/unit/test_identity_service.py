@@ -127,6 +127,50 @@ async def test_login_fails_with_same_error(
 # --- refresh ---
 
 
+@pytest.mark.parametrize("operation", ["register", "login", "unknown_email"])
+async def test_auth_password_work_keeps_event_loop_available(
+    service, users, monkeypatch, operation
+):
+    import asyncio
+    import threading
+
+    from app.services import identity
+
+    if operation == "login":
+        await service.register(register_request())
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    worker_threads = []
+    original = identity.hash_password if operation == "register" else identity.verify_password
+
+    def controlled(*args):
+        worker_threads.append(threading.get_ident())
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(1), "Password work blocked the event loop"
+        return original(*args)
+
+    monkeypatch.setattr(
+        identity, "hash_password" if operation == "register" else "verify_password", controlled
+    )
+    task = asyncio.create_task(
+        service.register(register_request())
+        if operation == "register"
+        else service.login(LoginRequest(email="anya@example.com", password=PASSWORD))
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+    finally:
+        release.set()
+    if operation == "unknown_email":
+        with pytest.raises(UnauthorizedError) as error:
+            await task
+        assert error.value.code == "invalid_credentials"
+    else:
+        await task
+    assert worker_threads and all(t != threading.get_ident() for t in worker_threads)
+
+
 async def test_refresh_issues_new_pair(service: IdentityService, settings: Settings) -> None:
     tokens = await service.register(register_request())
 

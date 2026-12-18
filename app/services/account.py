@@ -2,10 +2,8 @@ from datetime import UTC, datetime
 from secrets import token_urlsafe
 from uuid import uuid4
 
-from anyio import to_thread
-
 from app.core.errors import NotFoundError, UnauthorizedError
-from app.core.security import verify_password
+from app.core.security import run_password_work, verify_password
 from app.models import UserRole
 from app.repositories.account import AccountRepository
 from app.repositories.interfaces import UserRepository
@@ -29,7 +27,7 @@ class AccountService:
         user = await self._users.get_by_id_for_update(user_id)
         if user is None or user.is_deleted:
             raise NotFoundError("user_not_found", "Пользователь не найден")
-        valid = await to_thread.run_sync(
+        valid = await run_password_work(
             verify_password, data.current_password.get_secret_value(), user.password_hash
         )
         if not valid:

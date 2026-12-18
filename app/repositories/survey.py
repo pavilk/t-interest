@@ -80,6 +80,7 @@ class SqlSurveyRepository:
                 .where(
                     User.survey_completed,
                     User.is_deleted.is_(False),
+                    User.banned_at.is_(None),
                     User.id.not_in(excluded_user_ids),
                     or_(common_interest, common_category, User.office_id == office_id),
                 )

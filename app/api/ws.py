@@ -63,10 +63,20 @@ async def chat_ws(websocket: WebSocket, units: ChatUnitsDep, settings: SettingsD
         identity = await _authenticate(websocket, units, settings)
     except _Closed as closed:
         logger.info("ws auth rejected: code=%s", closed.code)
-        await websocket.close(code=closed.code)
+        with suppress(Exception):
+            await asyncio.wait_for(
+                websocket.close(code=closed.code), settings.ws_close_timeout_seconds
+            )
         return
 
-    conn = Connection(websocket, identity.user_id, settings.ws_send_queue_size, identity.session_id)
+    conn = Connection(
+        websocket,
+        identity.user_id,
+        settings.ws_send_queue_size,
+        identity.session_id,
+        send_timeout=settings.ws_send_timeout_seconds,
+        close_timeout=settings.ws_close_timeout_seconds,
+    )
     conn.access_token = websocket.state.access_token
     writer: asyncio.Task[None] | None = None
     reader: asyncio.Task[None] | None = None
@@ -104,7 +114,7 @@ async def chat_ws(websocket: WebSocket, units: ChatUnitsDep, settings: SettingsD
             await asyncio.gather(*tasks, return_exceptions=True)
             if failed:
                 with suppress(Exception):  # The peer may have already disconnected.
-                    await websocket.close(code=conn.close_code or CLOSE_INTERNAL_ERROR)
+                    await conn.close()
         logger.info("ws disconnected: user_id=%s code=%s", conn.user_id, conn.close_code)
 
 

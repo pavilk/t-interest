@@ -28,6 +28,7 @@ async def list_registration_offices(service: IdentityServiceDep) -> list[OfficeO
 
 @router.post(
     "/register",
+    dependencies=[Depends(limit_password_changes, scope="function")],
     status_code=status.HTTP_201_CREATED,
     responses=error_responses(409, 422),
 )
@@ -35,7 +36,11 @@ async def register(data: RegisterRequest, service: IdentityServiceDep) -> TokenP
     return await service.register(data)
 
 
-@router.post("/login", responses=error_responses(401, 403))
+@router.post(
+    "/login",
+    dependencies=[Depends(limit_password_changes, scope="function")],
+    responses=error_responses(401, 403),
+)
 async def login(data: LoginRequest, service: IdentityServiceDep) -> TokenPair:
     return await service.login(data)
 

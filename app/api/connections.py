@@ -37,13 +37,22 @@ class Connection:
     """Одно WS-соединение. В сокет пишет только `run_writer`."""
 
     def __init__(
-        self, websocket: WebSocket, user_id: int, queue_size: int, session_id: UUID | None = None
+        self,
+        websocket: WebSocket,
+        user_id: int,
+        queue_size: int,
+        session_id: UUID | None = None,
+        *,
+        send_timeout: float = 5,
+        close_timeout: float = 1,
     ) -> None:
         self.websocket = websocket
         self.user_id = user_id
         self.session_id = session_id
         self.access_token = ""
         self.close_code: int | None = None
+        self._send_timeout = send_timeout
+        self._close_timeout = close_timeout
         self._queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=queue_size)
 
     def offer(self, text: str) -> bool:
@@ -68,10 +77,20 @@ class Connection:
     async def run_writer(self) -> None:
         try:
             while (text := await self._queue.get()) is not None:
-                await self.websocket.send_text(text)
-            await self.websocket.close(code=self.close_code or CLOSE_NORMAL)
+                try:
+                    await asyncio.wait_for(self.websocket.send_text(text), self._send_timeout)
+                except TimeoutError:
+                    self.request_close(CLOSE_TRY_AGAIN_LATER)
+                    break
+            await self.close()
         except Exception:  # клиент уже отключился: читатель увидит disconnect сам
             logger.debug("ws writer stopped: user_id=%s", self.user_id)
+
+    async def close(self) -> None:
+        """Also used after writer cancellation; never wait indefinitely for the transport."""
+        await asyncio.wait_for(
+            self.websocket.close(code=self.close_code or CLOSE_NORMAL), self._close_timeout
+        )
 
 
 class ConnectionManager:

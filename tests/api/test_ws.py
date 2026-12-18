@@ -263,6 +263,19 @@ def test_expired_token_closes_connection(client: TestClient, ws_settings: Settin
 # --- доставка ---
 
 
+def test_nul_message_is_domain_error_and_socket_stays_usable(connect, chat_id):
+    anya = connect(ANYA)
+    bad = send_frame(chat_id, "before\x00after")
+    anya.send_json(bad)
+    rejected = anya.receive_json()
+    assert rejected["type"] == "error"
+    assert rejected["code"] == "invalid_message"
+    assert rejected["client_msg_id"] == bad["client_msg_id"]
+    anya.send_json(send_frame(chat_id, "Valid message"))
+    assert anya.receive_json()["type"] == "message"
+    assert anya.receive_json()["type"] == "ack"
+
+
 def test_send_delivers_message_to_peer_and_ack_to_sender(connect: Connect, chat_id: int) -> None:
     anya = connect(ANYA)
     boris = connect(BORIS)

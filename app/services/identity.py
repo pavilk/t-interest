@@ -3,8 +3,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from anyio import to_thread
-
 from app.core.config import Settings
 from app.core.errors import (
     ConflictError,
@@ -18,6 +16,7 @@ from app.core.security import (
     create_token,
     decode_session_token,
     hash_password,
+    run_password_work,
     verify_password,
 )
 from app.models import AuthSession, Office, User, UserRole
@@ -44,7 +43,10 @@ def require_unbanned(user: User) -> None:
 
 def require_valid_session(user: User | None, session: AuthSession | None, user_id: int) -> None:
     if (
-        user is None or user.is_deleted or session is None or session.user_id != user_id
+        user is None
+        or user.is_deleted
+        or session is None
+        or session.user_id != user_id
         or session.expires_at <= datetime.now(UTC)
     ):
         raise UnauthorizedError("invalid_token", "Токен недействителен")
@@ -90,19 +92,24 @@ class IdentityService:
         user = await self._users.add(
             User(
                 email=email,
-                password_hash=hash_password(data.password),
+                password_hash=await run_password_work(hash_password, data.password),
                 name=data.name.strip(),
                 office_id=data.office_id,
                 role=UserRole.USER,
                 survey_completed=False,
             )
         )
+        if user is None:
+            raise ConflictError("email_taken", "Пользователь с такой почтой уже есть")
         return await self._new_session(user.id)
 
     async def login(self, data: LoginRequest) -> TokenPair:
         user = await self._users.get_by_email(data.email.lower())
         password_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
-        if not verify_password(data.password, password_hash) or user is None:
+        if (
+            not await run_password_work(verify_password, data.password, password_hash)
+            or user is None
+        ):
             # одна ошибка для «нет пользователя» и «неверный пароль»
             raise UnauthorizedError("invalid_credentials", "Неверная почта или пароль")
         return await self._new_session(user.id)
@@ -114,12 +121,12 @@ class IdentityService:
             raise NotFoundError("user_not_found", "Пользователь не найден")
         require_unbanned(user)
         # AnyIO's bounded worker pool keeps Argon2 off the HTTP/WS event loop.
-        valid = await to_thread.run_sync(
+        valid = await run_password_work(
             verify_password, data.current_password.get_secret_value(), user.password_hash
         )
         if not valid:
             raise UnauthorizedError("invalid_current_password", "Неверный текущий пароль")
-        user.password_hash = await to_thread.run_sync(
+        user.password_hash = await run_password_work(
             hash_password, data.new_password.get_secret_value()
         )
 
@@ -204,7 +211,8 @@ class IdentityService:
         # NO KEY UPDATE serializes deletion but allows a legacy group ownership
         # transfer to insert its successor's FK while we wait on the other user.
         for user_id in sorted(set(user_ids)):
-            if await self._users.get_by_id_for_update(user_id, no_key_update=True) is None:
+            user = await self._users.get_by_id_for_update(user_id, no_key_update=True)
+            if user is None or user.banned_at is not None:
                 raise NotFoundError("user_not_found", "Пользователь не найден")
 
     async def mark_survey_completed(self, user_id: int) -> MeOut:

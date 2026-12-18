@@ -120,6 +120,30 @@ async def test_send_message_accepts_exactly_max_length(service: ChatService, dir
     assert len(message.text) == 4000
 
 
+async def test_nul_message_does_not_write_publish_or_enqueue(chats, events, limiter, direct):
+    class Push:
+        def __init__(self):
+            self.jobs = []
+
+        async def enqueue(self, *job):
+            self.jobs.append(job)
+
+    push = Push()
+    with_push = ChatService(chats, events, limiter, push=push)
+    with pytest.raises(DomainValidationError) as error:
+        await with_push.send_message(ANYA, direct, "before\x00after", None)
+    assert error.value.code == "invalid_message"
+    assert len(chats.messages) == 1  # only the system greeting
+    assert events.events == []
+    assert push.jobs == []
+
+
+async def test_idempotent_retry_returns_original_before_nul_validation(service, direct):
+    client_msg_id = uuid4()
+    first = await service.send_message(ANYA, direct, "Original", client_msg_id)
+    assert await service.send_message(ANYA, direct, "\x00", client_msg_id) == first
+
+
 async def test_repeated_client_msg_id_returns_same_message_once(
     service: ChatService,
     chats: FakeChatRepository,

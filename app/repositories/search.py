@@ -23,6 +23,7 @@ class SqlSearchRepository:
                 select(User.id)
                 .where(
                     User.is_deleted.is_(False),
+                    User.banned_at.is_(None),
                     User.survey_completed.is_(True),
                     User.id != viewer_id,
                     or_(

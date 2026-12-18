@@ -85,7 +85,7 @@ ChatRepositoryDep = Annotated[ChatRepository, Depends(get_chat_repository)]
 
 
 async def limit_password_changes(conn: HTTPConnection) -> AsyncIterator[None]:
-    """Route-level admission, entered before CurrentUser opens a DB transaction."""
+    """Shared password-work admission before login/register/CurrentUser opens a transaction."""
     limiter: CapacityLimiter = conn.app.state.password_change_slots
     async with limiter:
         yield

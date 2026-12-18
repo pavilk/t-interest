@@ -3,6 +3,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuthSession, User
@@ -41,10 +42,16 @@ class SqlUserRepository:
             select(User).where(User.email == email, User.is_deleted.is_(False))
         )
 
-    async def add(self, user: User) -> User:
-        self._session.add(user)
-        await self._session.flush()  # нужен user.id; commit сделает get_session
-        return user
+    async def add(self, user: User) -> User | None:
+        # A concurrent registration may commit after get_by_email. Handle only
+        # this unique key, leaving other integrity errors visible to the caller.
+        values = {key: value for key, value in vars(user).items() if key in User.__table__.columns}
+        return await self._session.scalar(
+            insert(User)
+            .values(values)
+            .on_conflict_do_nothing(index_elements=[User.email])
+            .returning(User)
+        )
 
     async def add_auth_session(self, auth_session: AuthSession) -> AuthSession:
         self._session.add(auth_session)

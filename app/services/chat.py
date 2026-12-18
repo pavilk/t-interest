@@ -108,6 +108,8 @@ class ChatService:
                 return _to_message(_same_chat(existing, chat_id))
 
         text = text.strip()
+        if "\x00" in text:
+            raise DomainValidationError("invalid_message", "Сообщение содержит недопустимый символ")
         if not text:
             raise DomainValidationError("message_empty", "Сообщение не может быть пустым")
         if len(text) > MESSAGE_MAX_LENGTH:

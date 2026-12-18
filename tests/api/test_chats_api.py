@@ -48,6 +48,17 @@ ENDPOINTS = [
 ]
 
 
+async def test_nul_message_is_422_and_leaves_chat_unchanged(client, pair):
+    chat_id, auth, _ = pair
+    before = (await client.get(f"/api/v1/chats/{chat_id}/messages", headers=auth)).json()
+    response = await client.post(
+        f"/api/v1/chats/{chat_id}/messages", headers=auth, json={"text": "before\x00after"}
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_message"
+    assert (await client.get(f"/api/v1/chats/{chat_id}/messages", headers=auth)).json() == before
+
+
 @pytest.mark.parametrize(("method", "url", "body"), ENDPOINTS)
 async def test_requires_token(client: AsyncClient, method: str, url: str, body: object) -> None:
     response = await client.request(method, url, json=body)

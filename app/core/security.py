@@ -1,8 +1,11 @@
+import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 import jwt
+from anyio import CancelScope, to_thread
 from pwdlib import PasswordHash
 
 from app.core.config import Settings
@@ -19,6 +22,27 @@ def hash_password(password: str) -> str:
 
 def verify_password(password: str, password_hash: str) -> bool:
     return _password_hash.verify(password, password_hash)
+
+
+async def run_password_work[T](operation: Callable[..., T], *args: Any) -> T:
+    """Keep admission held until the non-interruptible password worker has finished."""
+    task = asyncio.create_task(to_thread.run_sync(operation, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # A raw asyncio cancellation bypasses AnyIO's worker shield. Cancelling
+        # the request must not release its route slot while Argon2 is still running.
+        with CancelScope(shield=True):
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not task.cancelled():
+                task.exception()  # retrieve any worker failure; cancellation still wins
+        raise
 
 
 def create_token(

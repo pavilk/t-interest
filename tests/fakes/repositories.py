@@ -67,7 +67,9 @@ class FakeUserRepository:
     async def get_by_email(self, email: str) -> User | None:
         return next((u for u in self.items.values() if u.email == email and not u.is_deleted), None)
 
-    async def add(self, user: User) -> User:
+    async def add(self, user: User) -> User | None:
+        if any(existing.email == user.email for existing in self.items.values()):
+            return None
         user.id = self._next_id  # как flush в БД: объект получает id
         self._next_id += 1
         self.items[user.id] = user

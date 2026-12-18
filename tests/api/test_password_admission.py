@@ -10,7 +10,8 @@ from app.models import User
 
 
 @pytest.mark.parametrize("outcome", ["success", "error", "cancel", "cancel_waiter"])
-async def test_password_queue_waits_before_db_and_releases_after_transaction(outcome):
+@pytest.mark.parametrize("operation", ["change-password", "login", "register"])
+async def test_password_queue_waits_before_db_and_releases_after_transaction(outcome, operation):
     app = create_app()
     started = asyncio.Queue()
     finishes = [asyncio.Event() for _ in range(3)]
@@ -36,12 +37,27 @@ async def test_password_queue_waits_before_db_and_releases_after_transaction(out
             self.number = number
 
         async def change_password(self, user_id, data):
+            return await self.finish()
+
+        async def login(self, data):
+            return await self.finish()
+
+        async def register(self, data):
+            return await self.finish()
+
+        async def finish(self):
             if self.number == 2:
                 assert 0 in closed  # transaction completed before the next admission
             await started.put(self.number)
             await finishes[self.number].wait()
             if self.number == 0 and outcome == "error":
                 raise RuntimeError("synthetic failure")
+            if operation != "change-password":
+                return {
+                    "access_token": "fixture",
+                    "refresh_token": "fixture",
+                    "token_type": "bearer",
+                }
 
     def service_override(session: SessionDep):
         return Service(session)
@@ -55,8 +71,17 @@ async def test_password_queue_waits_before_db_and_releases_after_transaction(out
 
         async def request():
             return await client.post(
-                "/api/v1/auth/change-password",
-                json={"current_password": "old-password", "new_password": "new-password"},
+                f"/api/v1/auth/{operation}",
+                json=(
+                    {"current_password": "old-password", "new_password": "new-password"}
+                    if operation == "change-password"
+                    else {
+                        "email": "fixture@example.com",
+                        "password": "fictional-password",
+                        "name": "Fixture",
+                        "office_id": 1,
+                    }
+                ),
             )
 
         tasks = [asyncio.create_task(request()) for _ in range(2)]
@@ -88,14 +113,95 @@ async def test_password_queue_waits_before_db_and_releases_after_transaction(out
             results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 3)
             if outcome == "cancel":
                 assert isinstance(results[0], asyncio.CancelledError)
-                assert [r.status_code for r in results[1:]] == [204, 204]
+                expected = (
+                    204
+                    if operation == "change-password"
+                    else (201 if operation == "register" else 200)
+                )
+                assert [r.status_code for r in results[1:]] == [expected, expected]
             else:
+                expected = (
+                    204
+                    if operation == "change-password"
+                    else (201 if operation == "register" else 200)
+                )
                 assert sorted(r.status_code for r in results) == (
-                    [204, 204, 500] if outcome == "error" else [204, 204, 204]
+                    [expected, expected, 500] if outcome == "error" else [expected] * 3
                 )
             assert active_sessions == 0
             assert max_active == 2
         finally:
             for finish in finishes:
                 finish.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("operation", ["login", "register"])
+async def test_cancelled_auth_cannot_exceed_password_worker_capacity(
+    settings, monkeypatch, operation
+):
+    import threading
+
+    from app.models import Office
+    from app.services import identity
+    from tests.fakes.repositories import FakeOfficeRepository, FakeUserRepository
+
+    users = FakeUserRepository()
+    await users.add(
+        User(email="fixture@example.com", name="Fixture", password_hash="unused", office_id=1)
+    )
+    offices = FakeOfficeRepository([Office(id=1, city="Test", name="Fixture")])
+    app = create_app()
+    entered = asyncio.Queue()
+    release = [threading.Event() for _ in range(3)]
+    loop = asyncio.get_running_loop()
+    lock = threading.Lock()
+    count = 0
+
+    def held_verify(*args):
+        nonlocal count
+        with lock:
+            number = count
+            count += 1
+        loop.call_soon_threadsafe(entered.put_nowait, number)
+        assert release[number].wait(3), "Password worker was not released"
+        return True if operation == "login" else "unused-fixture-hash"
+
+    async def session_override():
+        yield None
+
+    def service_override(session: SessionDep):
+        return identity.IdentityService(users, offices, settings)
+
+    app.dependency_overrides[get_session] = session_override
+    app.dependency_overrides[get_identity_service] = service_override
+    monkeypatch.setattr(
+        identity, "verify_password" if operation == "login" else "hash_password", held_verify
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
+        async def request():
+            return await client.post(
+                f"/api/v1/auth/{operation}",
+                json={
+                    "email": "fixture@example.com" if operation == "login" else "new@example.com",
+                    "password": "fixture-password",
+                    "name": "Fixture",
+                    "office_id": 1,
+                },
+            )
+
+        tasks = [asyncio.create_task(request()) for _ in range(2)]
+        try:
+            assert {
+                await asyncio.wait_for(entered.get(), 1),
+                await asyncio.wait_for(entered.get(), 1),
+            } == {0, 1}
+            tasks[0].cancel()
+            tasks.append(asyncio.create_task(request()))
+            await asyncio.sleep(0.1)
+            assert entered.empty(), "Cancelled request released capacity before its worker stopped"
+        finally:
+            for event in release:
+                event.set()
             await asyncio.gather(*tasks, return_exceptions=True)
