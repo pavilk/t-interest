@@ -249,6 +249,7 @@ class GroupCardDetailsView:
     additional_interests: list[Interest] = field(default_factory=list)
     my_role: GroupMemberRole | None = None
     chat_id: int | None = None
+    published: Group | None = None
 
 
 class GroupRepository(Protocol):

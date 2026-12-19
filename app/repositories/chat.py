@@ -26,9 +26,21 @@ class SqlChatRepository:
 
     @staticmethod
     def _removed_pair() -> Any:
-        return exists().where(
-            Chat.direct_key == (Match.user_a_id.cast(String) + ":" + Match.user_b_id.cast(String)),
-            Match.is_removed,
+        return or_(
+            exists().where(
+                Chat.direct_key
+                == (Match.user_a_id.cast(String) + ":" + Match.user_b_id.cast(String)),
+                Match.is_removed,
+            ),
+            and_(
+                Chat.type == ChatType.DIRECT,
+                select(func.count())
+                .select_from(ChatMember)
+                .where(ChatMember.chat_id == Chat.id)
+                .correlate(Chat)
+                .scalar_subquery()
+                < 2,
+            ),
         )
 
     async def can_send(self, chat_id: int) -> bool:

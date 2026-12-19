@@ -9,7 +9,7 @@ from app.core.errors import NotFoundError
 from app.models import Chat, ChatMember, ChatType, GroupStatus
 from app.repositories.chat import SqlChatRepository
 from app.services.chat import ChatService
-from app.services.notifier import ChatRemoved, MessageCreated
+from app.services.notifier import ChatChanged, ChatRemoved, MessageCreated
 from tests.fakes.repositories import FakeRateLimiter
 from tests.repositories.test_group_transactions import prepare, service
 
@@ -100,8 +100,9 @@ async def test_leave_waits_for_inflight_send_before_removing_recipient(
         release.set()
         await asyncio.wait_for(asyncio.gather(sender, leaver), 10)
 
-    assert [type(event) for event in recorder.events] == [MessageCreated, ChatRemoved]
+    assert [type(event) for event in recorder.events] == [MessageCreated, ChatRemoved, ChatChanged]
     assert recorder.events[0].recipient_ids == (1, 2)
+    assert recorder.events[2].user_ids == (1,)
     async with session_scope(recorder) as session:
         await chat_service(session).send_message(1, cid, "After leave", None)
     assert recorder.events[-1].recipient_ids == (1,)

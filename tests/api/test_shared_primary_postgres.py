@@ -41,6 +41,300 @@ async def approved_group(c, h):
     return gid
 
 
+async def test_removal_requires_version_and_old_delete_cannot_remove_restored_pair(
+    pg_data, settings, monkeypatch
+):
+    async with setup_client(pg_data, settings, monkeypatch) as (c, h):
+        await c.post("/api/v1/matches/2/like", headers=h[0])
+        missing = await c.delete("/api/v1/matches/2", headers=h[0])
+        assert missing.status_code == 422, missing.text
+        assert (
+            await c.delete("/api/v1/matches/2", headers=h[0], params={"expected_version": 0})
+        ).status_code == 204
+        await c.post("/api/v1/matches/2/restore", headers=h[0], params={"expected_version": 1})
+        assert (
+            await c.post("/api/v1/matches/1/restore", headers=h[1], params={"expected_version": 1})
+        ).json()["state"] == "active"
+        assert (
+            await c.delete("/api/v1/matches/2", headers=h[0], params={"expected_version": 0})
+        ).status_code == 409
+        assert (await c.get("/api/v1/matches/2", headers=h[0])).json()["state"] == "active"
+
+
+async def delete_fictional_user(c, headers, pg_data, uid):
+    from app.core.security import hash_password
+
+    async with pg_data.begin() as s:
+        await s.execute(
+            text("UPDATE users SET password_hash=:hash WHERE id=:uid"),
+            {"hash": hash_password("fictional-deletion-password"), "uid": uid},
+        )
+    response = await c.request(
+        "DELETE",
+        "/api/v1/me",
+        headers=headers,
+        json={"current_password": "fictional-deletion-password"},
+    )
+    assert response.status_code == 204, response.text
+
+
+async def test_removed_pair_stays_readonly_after_peer_account_deleted(
+    pg_data, settings, monkeypatch
+):
+    async with setup_client(pg_data, settings, monkeypatch) as (c, h):
+        chat = (await c.post("/api/v1/matches/2/like", headers=h[0])).json()["chat_id"]
+        await c.delete("/api/v1/matches/2", headers=h[0], params={"expected_version": 0})
+        await delete_fictional_user(c, h[1], pg_data, 2)
+        card = (await c.get(f"/api/v1/chats/{chat}", headers=h[0])).json()
+        assert card["can_send"] is False
+        assert (await c.get(f"/api/v1/chats/{chat}/messages", headers=h[0])).status_code == 200
+        assert (
+            await c.post(
+                f"/api/v1/chats/{chat}/messages",
+                headers=h[0],
+                json={"text": "Must remain readonly"},
+            )
+        ).status_code == 409
+
+
+async def test_successor_replaces_draft_after_actual_owner_account_deletion(
+    pg_data, settings, monkeypatch
+):
+    async with setup_client(pg_data, settings, monkeypatch) as (c, h):
+        gid = await approved_group(c, h)
+        await c.post(f"/api/v1/groups/{gid}/join", headers=h[1])
+        old = await c.post(
+            f"/api/v1/groups/{gid}/changes",
+            headers=h[0],
+            data={"name": "Old draft", "interest_ids": "11"},
+        )
+        assert old.status_code == 201, old.text
+        await delete_fictional_user(c, h[0], pg_data, 1)
+        assert (await c.get(f"/api/v1/groups/{gid}", headers=h[1])).json()["my_role"] == "owner"
+        pending = (await c.get(f"/api/v1/groups/{gid}/changes", headers=h[1])).json()
+        assert pending["author_id"] == 1 and pending["status"] == "pending"
+        new = await c.post(
+            f"/api/v1/groups/{gid}/changes",
+            headers=h[1],
+            data={"name": "Successor draft", "interest_ids": "11"},
+        )
+        assert new.status_code == 201, new.text
+        assert new.json()["author_id"] == 2
+        async with pg_data() as s:
+            assert (
+                await s.scalar(
+                    text("SELECT status FROM group_changes WHERE id=:id"), {"id": old.json()["id"]}
+                )
+                == "rejected"
+            )
+
+
+async def test_group_change_approval_and_author_ban_use_compatible_user_lock_order(
+    pg_data, settings, monkeypatch
+):
+    from app.repositories.user import SqlUserRepository
+
+    async with setup_client(pg_data, settings, monkeypatch) as (c, h):
+        gid = await approved_group(c, h)
+        draft = (
+            await c.post(
+                f"/api/v1/groups/{gid}/changes",
+                headers=h[0],
+                data={"name": "Revised", "interest_ids": "11"},
+            )
+        ).json()
+        report = await c.post(
+            "/api/v1/reports", headers=h[1], json={"target_user_id": 1, "reason": "Fictional spam"}
+        )
+        assert report.status_code == 201, report.text
+        first_locked, ban_attempt, ban_locked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        original = SqlUserRepository.get_by_id_for_update
+        first = True
+
+        async def interleave(self, user_id, **kwargs):
+            nonlocal first
+            name = asyncio.current_task().get_name()
+            if name == "review-ban" and user_id == 1:
+                ban_attempt.set()
+            user = await original(self, user_id, **kwargs)
+            if name == "review-ban" and user_id == 1:
+                ban_locked.set()
+            if name == "review-approve" and first:
+                first = False
+                first_locked.set()
+                await asyncio.wait_for(ban_attempt.wait() if user_id == 1 else ban_locked.wait(), 5)
+            return user
+
+        monkeypatch.setattr(SqlUserRepository, "get_by_id_for_update", interleave)
+        approve = asyncio.create_task(
+            c.post(f"/api/v1/moderation/group-changes/{draft['id']}/approve", headers=h[1]),
+            name="review-approve",
+        )
+        await asyncio.wait_for(first_locked.wait(), 5)
+        ban = asyncio.create_task(
+            c.post(
+                f"/api/v1/moderation/reports/{report.json()['id']}/resolve",
+                headers=h[1],
+                json={"action": "ban"},
+            ),
+            name="review-ban",
+        )
+        results = await asyncio.wait_for(asyncio.gather(approve, ban, return_exceptions=True), 12)
+        assert all(not isinstance(result, BaseException) for result in results), results
+        assert [response.status_code for response in results] == [200, 200]
+
+
+async def test_group_card_is_one_published_snapshot_during_approval(pg_data, settings, monkeypatch):
+    from app.repositories.group import SqlGroupRepository
+
+    async with setup_client(pg_data, settings, monkeypatch) as (c, h):
+        gid = await approved_group(c, h)
+        change = (
+            await c.post(
+                f"/api/v1/groups/{gid}/changes",
+                headers=h[0],
+                data={"name": "New coherent name", "interest_ids": ["12", "11"]},
+            )
+        ).json()
+        original = SqlGroupRepository.card_details
+        publish = True
+
+        async def approve_between_reads(self, group_ids, user_id):
+            nonlocal publish
+            if publish and gid in group_ids:
+                publish = False
+                assert (
+                    await c.post(
+                        f"/api/v1/moderation/group-changes/{change['id']}/approve", headers=h[1]
+                    )
+                ).status_code == 200
+            return await original(self, group_ids, user_id)
+
+        monkeypatch.setattr(SqlGroupRepository, "card_details", approve_between_reads)
+        card = (await c.get(f"/api/v1/groups/{gid}", headers=h[0])).json()
+        assert (card["name"], card["version"], [i["id"] for i in card["interests"]]) == (
+            "New coherent name",
+            1,
+            [12, 11],
+        )
+
+
+@pytest.mark.parametrize("first_action", ["remove", "send"])
+async def test_remove_and_send_serialize_in_both_commit_orders(
+    pg_data, settings, monkeypatch, first_action
+):
+    from app.repositories.chat import SqlChatRepository
+
+    async with setup_client(pg_data, settings, monkeypatch) as (c, h):
+        chat = (await c.post("/api/v1/matches/2/like", headers=h[0])).json()["chat_id"]
+        first_locked, second_attempt = asyncio.Event(), asyncio.Event()
+        original = SqlChatRepository.lock_chat
+
+        async def interleave(self, chat_id):
+            name = asyncio.current_task().get_name()
+            if name != "race-" + first_action:
+                second_attempt.set()
+            await original(self, chat_id)
+            if name == "race-" + first_action:
+                first_locked.set()
+                await asyncio.wait_for(second_attempt.wait(), 5)
+
+        monkeypatch.setattr(SqlChatRepository, "lock_chat", interleave)
+
+        async def action(which):
+            if which == "remove":
+                return await c.delete(
+                    "/api/v1/matches/2", headers=h[0], params={"expected_version": 0}
+                )
+            return await c.post(
+                f"/api/v1/chats/{chat}/messages", headers=h[1], json={"text": "Race message"}
+            )
+
+        first = asyncio.create_task(action(first_action), name="race-" + first_action)
+        await asyncio.wait_for(first_locked.wait(), 5)
+        second_action = "send" if first_action == "remove" else "remove"
+        second = asyncio.create_task(action(second_action), name="race-" + second_action)
+        results = dict(
+            zip(
+                [first_action, second_action],
+                await asyncio.wait_for(asyncio.gather(first, second), 10),
+                strict=True,
+            )
+        )
+        assert results["remove"].status_code == 204
+        assert results["send"].status_code == (409 if first_action == "remove" else 201)
+        monkeypatch.setattr(SqlChatRepository, "lock_chat", original)
+        assert (
+            await c.post(
+                f"/api/v1/chats/{chat}/messages", headers=h[0], json={"text": "After removal"}
+            )
+        ).status_code == 409
+
+
+@pytest.mark.parametrize("first_action", ["close", "create"])
+async def test_close_and_create_same_interest_serialize_without_reusing_history(
+    pg_data, settings, monkeypatch, first_action
+):
+    from app.repositories.group import SqlGroupRepository
+
+    async with setup_client(pg_data, settings, monkeypatch) as (c, h):
+        third = await third_user(pg_data, settings)
+        gid = await approved_group(c, h)
+        old_chat = (await c.get(f"/api/v1/groups/{gid}", headers=h[0])).json()["chat_id"]
+        await c.post(
+            f"/api/v1/chats/{old_chat}/messages", headers=h[0], json={"text": "Private old history"}
+        )
+        first_locked, second_attempt = asyncio.Event(), asyncio.Event()
+        original = SqlGroupRepository.lock_interests
+
+        async def interleave(self, ids):
+            name = asyncio.current_task().get_name()
+            if name != "race-" + first_action:
+                second_attempt.set()
+            await original(self, ids)
+            if name == "race-" + first_action:
+                first_locked.set()
+                await asyncio.wait_for(second_attempt.wait(), 5)
+
+        monkeypatch.setattr(SqlGroupRepository, "lock_interests", interleave)
+
+        async def action(which):
+            if which == "close":
+                return await c.post(f"/api/v1/groups/{gid}/close", headers=h[0])
+            return await c.post(
+                "/api/v1/groups",
+                headers=third,
+                json={"name": "New isolated club", "interest_ids": [11]},
+            )
+
+        first = asyncio.create_task(action(first_action), name="race-" + first_action)
+        await asyncio.wait_for(first_locked.wait(), 5)
+        second_action = "create" if first_action == "close" else "close"
+        second = asyncio.create_task(action(second_action), name="race-" + second_action)
+        results = dict(
+            zip(
+                [first_action, second_action],
+                await asyncio.wait_for(asyncio.gather(first, second), 10),
+                strict=True,
+            )
+        )
+        assert results["close"].status_code == 204
+        assert results["create"].status_code == (201 if first_action == "close" else 409)
+        monkeypatch.setattr(SqlGroupRepository, "lock_interests", original)
+        created = results["create"] if first_action == "close" else await action("create")
+        assert created.status_code == 201, created.text
+        new_gid = created.json()["id"]
+        assert (
+            await c.post(f"/api/v1/moderation/groups/{new_gid}/approve", headers=h[1])
+        ).status_code == 200
+        new_chat = (await c.get(f"/api/v1/groups/{new_gid}", headers=third)).json()["chat_id"]
+        assert new_chat != old_chat
+        assert (await c.get(f"/api/v1/chats/{new_chat}/messages", headers=third)).json()[
+            "items"
+        ] == []
+        assert (await c.get(f"/api/v1/chats/{old_chat}/messages", headers=third)).status_code == 404
+
+
 async def test_group_revision_is_private_and_publication_atomic(pg_data, settings, monkeypatch):
     async with setup_client(pg_data, settings, monkeypatch) as (c, h):
         gid = await approved_group(c, h)
@@ -110,7 +404,7 @@ async def test_unfriend_readonly_and_mutual_restore_cannot_be_bypassed_by_like(
         r = await c.post("/api/v1/matches/2/like", headers=h[0])
         assert r.status_code == 200, r.text
         chat = r.json()["chat_id"]
-        r = await c.delete("/api/v1/matches/2", headers=h[0])
+        r = await c.delete("/api/v1/matches/2", headers=h[0], params={"expected_version": 0})
         assert r.status_code == 204, r.text
         for who, target in [(0, 2), (1, 1)]:
             card = (await c.get(f"/api/v1/chats/{chat}", headers=h[who])).json()
@@ -174,7 +468,7 @@ async def test_group_report_can_close_group(pg_data, settings, monkeypatch):
 async def test_stale_restore_cannot_consent_to_a_later_removal(pg_data, settings, monkeypatch):
     async with setup_client(pg_data, settings, monkeypatch) as (c, h):
         await c.post("/api/v1/matches/2/like", headers=h[0])
-        await c.delete("/api/v1/matches/2", headers=h[0])
+        await c.delete("/api/v1/matches/2", headers=h[0], params={"expected_version": 0})
         old = (await c.get("/api/v1/matches/2", headers=h[0])).json()
         r = await c.post(
             "/api/v1/matches/2/restore",
@@ -309,7 +603,7 @@ async def test_restore_cancel_resets_consents_and_new_removal_requires_both_agai
 ):
     async with setup_client(pg_data, settings, monkeypatch) as (c, h):
         await c.post("/api/v1/matches/2/like", headers=h[0])
-        await c.delete("/api/v1/matches/2", headers=h[0])
+        await c.delete("/api/v1/matches/2", headers=h[0], params={"expected_version": 0})
         await c.post("/api/v1/matches/2/restore", headers=h[0], params={"expected_version": 1})
         r = await c.delete(
             "/api/v1/matches/1/restore", headers=h[1], params={"expected_version": 1}

@@ -86,15 +86,13 @@ class MatchingService:
             return RelationshipOut(state="none")
         return await self._relationship_out(pair, user_id)
 
-    async def remove(
-        self, user_id: int, target_id: int, expected_version: int | None = None
-    ) -> None:
+    async def remove(self, user_id: int, target_id: int, expected_version: int) -> None:
         await self._validate_target(user_id, target_id)
         pair = await self._matches.get_or_create_for_update(user_id, target_id)
         if MatchStatus.ACCEPTED not in (pair.a_status, pair.b_status):
             raise ConflictError("not_connected", "Пара ещё не создана")
         version = pair.relationship_version or 0
-        if expected_version is not None and expected_version != version:
+        if expected_version != version:
             if pair.is_removed and expected_version + 1 == version:
                 return
             raise ConflictError(

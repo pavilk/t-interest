@@ -253,7 +253,7 @@ class SqlGroupRepository:
         chat_id = select(Chat.id).where(Chat.group_id == Group.id).scalar_subquery()
         rows = await self._session.execute(
             select(
-                Group.id,
+                Group,
                 Interest,
                 func.coalesce(counts.c.members_count, 0),
                 membership,
@@ -267,12 +267,15 @@ class SqlGroupRepository:
             .outerjoin(counts, counts.c.group_id == Group.id)
             .where(Group.id.in_(group_ids))
             .order_by(additional.id)
+            .execution_options(populate_existing=True)
         )
         details: dict[int, GroupCardDetailsView] = {}
-        for group_id, interest, count, is_member, extra, my_role, chat in rows:
+        for published, interest, count, is_member, extra, my_role, chat in rows:
             card = details.setdefault(
-                group_id,
-                GroupCardDetailsView(interest, count, is_member, my_role=my_role, chat_id=chat),
+                published.id,
+                GroupCardDetailsView(
+                    interest, count, is_member, my_role=my_role, chat_id=chat, published=published
+                ),
             )
             if extra is not None:
                 card.additional_interests.append(extra)

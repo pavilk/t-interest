@@ -24,7 +24,7 @@ async def remove(
     user_id: TargetUserId,
     user: SurveyCompletedUser,
     service: MatchingServiceDep,
-    expected_version: Annotated[int | None, Query(ge=0)] = None,
+    expected_version: Annotated[int, Query(ge=0)],
 ) -> None:
     await service.remove(user.id, user_id, expected_version)
 

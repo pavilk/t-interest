@@ -61,6 +61,7 @@ class GroupService:
             detail = details.get(group.id)
             if detail is None:
                 raise NotFoundError("interest_not_found", "Интерес не найден")
+            group = detail.published or group
             interest = GroupInterest.model_validate(detail.interest)
             cards.append(
                 GroupOut(
@@ -92,6 +93,7 @@ class GroupService:
     async def get(self, group_id: int, user: User) -> GroupOut:
         self._viewer(user)
         group = await self._get(group_id)
+        card = await self._card(group, user.id)
         if group.status == GroupStatus.CLOSED and user.role == UserRole.USER:
             raise NotFoundError("group_not_found", "Группа не найдена")
         if (
@@ -100,7 +102,7 @@ class GroupService:
             and user.role not in (UserRole.MODERATOR, UserRole.ADMIN)
         ):
             raise NotFoundError("group_not_found", "Группа не найдена")
-        return await self._card(group, user.id)
+        return card
 
     async def create_request(self, user_id: int, data: CreateGroup) -> GroupOut:
         await self._groups.lock_membership_users([user_id])
@@ -378,7 +380,12 @@ class GroupService:
             raise NotFoundError("change_not_found", "Изменения не найдены")
         await self._groups.lock_membership_users([initial.author_id, moderator_id])
         group = await self._get(initial.group_id, lock=True)
-        require_moderator(await self._lock_user(moderator_id))
+        # Report moderation and matching lock these same users in ascending ID order.
+        users = {
+            uid: await self._lock_user(uid)
+            for uid in sorted({moderator_id, initial.author_id} if approve else {moderator_id})
+        }
+        require_moderator(users[moderator_id])
         change = await self._groups.get_change(change_id)
         assert change is not None
         if change.status != "pending" or group.status != GroupStatus.APPROVED:
@@ -393,7 +400,6 @@ class GroupService:
                 or group.version != change.base_version
             ):
                 raise ConflictError("stale_group_version", "Владелец или версия группы изменились")
-            await self._lock_user(change.author_id)
             await self._validate_change_interests(group, change.interest_ids)
             group.name, group.description = change.name, change.description
             group.interest_id = change.interest_ids[0]
