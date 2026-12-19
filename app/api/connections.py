@@ -17,6 +17,8 @@ from app.schemas.ws import (
     ChatCreatedFrame,
     ChatRemovedFrame,
     MessageFrame,
+    NotificationCreatedFrame,
+    NotificationReadFrame,
     ReadSyncFrame,
 )
 from app.services.notifier import (
@@ -25,6 +27,8 @@ from app.services.notifier import (
     ChatEvent,
     ChatRemoved,
     MessageCreated,
+    NotificationCreated,
+    NotificationRead,
     ReadUpdated,
     SessionRevoked,
 )
@@ -58,6 +62,7 @@ class Connection:
         self.session_id = session_id
         self.access_token = ""
         self.close_code: int | None = None
+        self.close_reason = ""
         self._send_timeout = send_timeout
         self._close_timeout = close_timeout
         self._queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=queue_size)
@@ -72,11 +77,12 @@ class Connection:
             return False
         return True
 
-    def request_close(self, code: int) -> None:
+    def request_close(self, code: int, reason: str = "") -> None:
         """Писатель закроет сокет после того, как увидит метку. Повторный вызов — no-op."""
         if self.close_code is not None:
             return
         self.close_code = code
+        self.close_reason = reason
         while not self._queue.empty():  # недоставленное выбрасываем: клиент догрузит по after_id
             self._queue.get_nowait()
         self._queue.put_nowait(None)
@@ -96,7 +102,8 @@ class Connection:
     async def close(self) -> None:
         """Also used after writer cancellation; never wait indefinitely for the transport."""
         await asyncio.wait_for(
-            self.websocket.close(code=self.close_code or CLOSE_NORMAL), self._close_timeout
+            self.websocket.close(code=self.close_code or CLOSE_NORMAL, reason=self.close_reason),
+            self._close_timeout,
         )
 
 
@@ -128,10 +135,17 @@ class ConnectionManager:
     def publish(self, event: ChatEvent) -> None:
         frame: BaseModel
         match event:
-            case SessionRevoked(user_id=user_id, session_id=session_id):
+            case NotificationCreated(user_id=user_id, notification_id=notification_id):
+                recipients = (user_id,)
+                frame = NotificationCreatedFrame(notification_id=notification_id)
+            case NotificationRead(user_id=user_id, notification_id=notification_id):
+                recipients = (user_id,)
+                frame = NotificationReadFrame(notification_id=notification_id)
+            case SessionRevoked(user_id=user_id, session_id=session_id, reason=reason):
+                code = CLOSE_FORBIDDEN if reason == "account_banned" else CLOSE_UNAUTHORIZED
                 for conn in self.connections_of(user_id):
                     if session_id is None or conn.session_id == session_id:
-                        conn.request_close(CLOSE_UNAUTHORIZED)
+                        conn.request_close(code, reason if reason == "account_banned" else "")
                 return
             case MessageCreated(message=message, recipient_ids=recipients):
                 frame = MessageFrame(message=message)

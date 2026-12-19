@@ -1,11 +1,12 @@
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
-from app.models import Match, MatchStatus
+from app.models import Match, MatchStatus, NotificationKind
 from app.repositories.interfaces import MatchRepository
 from app.schemas.matching import LikeOut, PersonRecommendationOut, RelationshipOut
 from app.schemas.survey import MatchingProfile
 from app.schemas.user import PublicProfile
 from app.services.chat import ChatService
 from app.services.identity import IdentityService
+from app.services.notifications import NotificationService
 from app.services.survey import SurveyService
 
 OFFICE_BONUS = 0.15
@@ -35,7 +36,9 @@ class MatchingService:
         survey: SurveyService,
         identity: IdentityService,
         chat: ChatService,
+        notifications: NotificationService | None = None,
     ) -> None:
+        self._notifications = notifications
         self._matches = matches
         self._survey = survey
         self._identity = identity
@@ -48,7 +51,8 @@ class MatchingService:
             raise ConflictError(
                 "mutual_restore_required", "Для восстановления нужно согласие обоих"
             )
-        if MatchStatus.ACCEPTED not in (pair.a_status, pair.b_status):
+        created = MatchStatus.ACCEPTED not in (pair.a_status, pair.b_status)
+        if created:
             profiles = await self._survey.get_matching_profile([user_id, target_id])
             if user_id not in profiles or target_id not in profiles:
                 raise NotFoundError("user_not_found", "Пользователь не найден")
@@ -60,6 +64,14 @@ class MatchingService:
         # В той же транзакции, что и пара. При повторе создаст чат, если его ещё нет;
         # chat_created уйдёт обоим только после commit.
         chat_id = await self._chat.ensure_direct_chat(pair.user_a_id, pair.user_b_id)
+        if created and self._notifications is not None:
+            await self._notifications.record(
+                target_id,
+                NotificationKind.CHAT_CREATED,
+                f"match:{pair.id}:created",
+                actor_id=user_id,
+                chat_id=chat_id,
+            )
         return LikeOut(chat_id=chat_id)
 
     async def skip(self, user_id: int, target_id: int) -> None:
@@ -98,12 +110,21 @@ class MatchingService:
             raise ConflictError(
                 "stale_relationship", "Состояние пары изменилось, обновите страницу"
             )
-        if not pair.is_removed:
-            pair.is_removed = True
-            pair.relationship_version = version + 1
-            pair.a_restore_consent = pair.b_restore_consent = False
+        if pair.is_removed:
+            return
+        pair.is_removed = True
+        pair.relationship_version = version + 1
+        pair.a_restore_consent = pair.b_restore_consent = False
         chat_id = await self._chat.ensure_direct_chat(pair.user_a_id, pair.user_b_id)
         await self._chat.relationship_changed(chat_id)
+        if self._notifications is not None:
+            await self._notifications.record(
+                target_id,
+                NotificationKind.RELATIONSHIP_REMOVED,
+                f"match:{pair.id}:removed:{pair.relationship_version}",
+                actor_id=user_id,
+                chat_id=chat_id,
+            )
 
     async def restore(
         self, user_id: int, target_id: int, *, expected_version: int, cancel: bool = False

@@ -9,6 +9,7 @@ from app.api import (
     groups,
     matching,
     me,
+    notifications,
     reports,
     search,
     survey,
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
     api = APIRouter(prefix="/api/v1")
     api.include_router(auth.router)
     api.include_router(me.router)
+    api.include_router(notifications.router)
     api.include_router(avatars.router)
     api.include_router(survey.router)
     api.include_router(matching.router)

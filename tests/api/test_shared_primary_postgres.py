@@ -319,9 +319,9 @@ async def test_close_and_create_same_interest_serialize_without_reusing_history(
             )
         )
         assert results["close"].status_code == 204
-        assert results["create"].status_code == (201 if first_action == "close" else 409)
+        assert results["create"].status_code == 201
         monkeypatch.setattr(SqlGroupRepository, "lock_interests", original)
-        created = results["create"] if first_action == "close" else await action("create")
+        created = results["create"]
         assert created.status_code == 201, created.text
         new_gid = created.json()["id"]
         assert (
@@ -364,7 +364,7 @@ async def test_group_revision_is_private_and_publication_atomic(pg_data, setting
         assert members.json()[0]["role"] == "owner"
 
 
-async def test_closed_group_hides_chat_and_releases_interest(pg_data, settings, monkeypatch):
+async def test_closed_group_hides_chat_and_preserves_history(pg_data, settings, monkeypatch):
     async with setup_client(pg_data, settings, monkeypatch) as (c, h):
         gid = await approved_group(c, h)
         path = f"/api/v1/groups/{gid}"
@@ -540,7 +540,7 @@ async def test_group_member_visibility_and_current_owner_permissions(
         assert r.status_code == 201, r.text
 
 
-async def test_group_change_rejection_and_interest_conflict_preserve_published_version(
+async def test_group_change_rejection_and_shared_interest_preserve_published_version(
     pg_data, settings, monkeypatch
 ):
     async with setup_client(pg_data, settings, monkeypatch) as (c, h):
@@ -556,15 +556,37 @@ async def test_group_change_rejection_and_interest_conflict_preserve_published_v
         )
         assert other.status_code == 201, other.text
         action = f"/api/v1/moderation/group-changes/{change['id']}"
-        assert (await c.post(action + "/approve", headers=h[1])).status_code == 409
-        r = await c.post(action + "/reject", headers=h[1], json={"reason": "Occupied"})
+        r = await c.post(action + "/reject", headers=h[1], json={"reason": "Revise proposal"})
         assert r.status_code == 200, r.text
-        assert r.json()["reject_reason"] == "Occupied"
-        assert (await c.get(path, headers=h[0])).json()["name"] == "Old club"
+        assert r.json()["reject_reason"] == "Revise proposal"
+        published = (await c.get(path, headers=h[0])).json()
+        assert (published["name"], published["version"], published["interest"]["id"]) == (
+            "Old club",
+            0,
+            11,
+        )
+        assert (await c.post(action + "/approve", headers=h[1])).status_code == 409
         r = await c.post(
             path + "/changes", headers=h[0], data={"name": "Still draft", "interest_ids": ["12"]}
         )
+        assert r.status_code == 201, r.text
+        new_change = r.json()["id"]
+        action = f"/api/v1/moderation/group-changes/{new_change}"
+        assert (await c.post(action + "/approve", headers=h[1])).status_code == 200
+        published = (await c.get(path, headers=h[0])).json()
+        assert (published["name"], published["version"], published["interest"]["id"]) == (
+            "Still draft",
+            1,
+            12,
+        )
+        r = await c.post(
+            path + "/changes",
+            headers=h[0],
+            data={"name": "Stale", "interest_ids": ["12"], "expected_version": 0},
+        )
         assert r.status_code == 409, r.text
+        other_card = (await c.get(f"/api/v1/groups/{other.json()['id']}", headers=h[0])).json()
+        assert other_card["status"] == "pending" and other_card["version"] == 0
 
 
 async def test_close_races_with_join_send_and_change_approval(pg_data, settings, monkeypatch):

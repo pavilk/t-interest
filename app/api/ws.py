@@ -51,8 +51,20 @@ MAX_FRAME_CHARS = 16 * 1024  # основной лимит — uvicorn --ws-max-
 
 
 class _Closed(Exception):
-    def __init__(self, code: int) -> None:
+    def __init__(self, code: int, reason: str = "") -> None:
         self.code = code
+        self.reason = reason
+
+
+async def _authenticate_token(units: ChatUnits, token: str) -> AuthenticatedUser:
+    """Первый вход и повторные проверки сообщают клиенту одинаковую причину закрытия."""
+    try:
+        return await units.authenticate(token)
+    except UnauthorizedError:
+        raise _Closed(CLOSE_UNAUTHORIZED) from None
+    except ForbiddenError as error:
+        reason = "account_banned" if error.code == "account_banned" else ""
+        raise _Closed(CLOSE_FORBIDDEN, reason) from None
 
 
 @router.websocket("/ws")
@@ -65,7 +77,8 @@ async def chat_ws(websocket: WebSocket, units: ChatUnitsDep, settings: SettingsD
         logger.info("ws auth rejected: code=%s", closed.code)
         with suppress(Exception):
             await asyncio.wait_for(
-                websocket.close(code=closed.code), settings.ws_close_timeout_seconds
+                websocket.close(code=closed.code, reason=closed.reason),
+                settings.ws_close_timeout_seconds,
             )
         return
 
@@ -85,9 +98,9 @@ async def chat_ws(websocket: WebSocket, units: ChatUnitsDep, settings: SettingsD
     try:
         # Register first, then recheck. Cleanup covers this DB call as well.
         try:
-            await units.authenticate(conn.access_token)
-        except UnauthorizedError, ForbiddenError:
-            conn.request_close(CLOSE_UNAUTHORIZED)
+            await _authenticate_token(units, conn.access_token)
+        except _Closed as closed:
+            conn.request_close(closed.code, closed.reason)
         manager.send_to(conn, AuthOkFrame(user_id=identity.user_id))
         logger.info("ws connected: user_id=%s", conn.user_id)
 
@@ -134,14 +147,9 @@ async def _authenticate(
         raise _Closed(CLOSE_UNAUTHORIZED) from None
     if not isinstance(frame, AuthFrame):
         raise _Closed(CLOSE_UNAUTHORIZED)
-    try:
-        identity = await units.authenticate(frame.token)
-        websocket.state.access_token = frame.token
-        return identity
-    except UnauthorizedError:
-        raise _Closed(CLOSE_UNAUTHORIZED) from None
-    except ForbiddenError:
-        raise _Closed(CLOSE_FORBIDDEN) from None
+    identity = await _authenticate_token(units, frame.token)
+    websocket.state.access_token = frame.token
+    return identity
 
 
 async def _read_loop(
@@ -172,9 +180,9 @@ async def _read_loop(
             conn.request_close(CLOSE_TOO_BIG)
             return
         try:
-            await units.authenticate(conn.access_token)
-        except UnauthorizedError, ForbiddenError:
-            conn.request_close(CLOSE_UNAUTHORIZED)
+            await _authenticate_token(units, conn.access_token)
+        except _Closed as closed:
+            conn.request_close(closed.code, closed.reason)
             return
         if conn.close_code is None:
             await _handle(conn, manager, units, text)

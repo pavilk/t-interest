@@ -1,12 +1,11 @@
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, case, delete, exists, func, or_, select, text
+from sqlalchemy import ColumnElement, case, delete, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.core.errors import ConflictError
 from app.models import (
     Chat,
     ChatMember,
@@ -43,6 +42,20 @@ class SqlGroupRepository:
     async def lock_interests(self, interest_ids: Sequence[int]) -> None:
         for interest_id in sorted(set(interest_ids)):
             await self._session.execute(select(func.pg_advisory_xact_lock(7623002, interest_id)))
+
+    async def active_member_ids(self, group_id: int) -> Sequence[int]:
+        return (
+            await self._session.scalars(
+                select(GroupMember.user_id)
+                .join(User, User.id == GroupMember.user_id)
+                .where(
+                    GroupMember.group_id == group_id,
+                    User.is_deleted.is_(False),
+                    User.banned_at.is_(None),
+                )
+                .order_by(GroupMember.user_id)
+            )
+        ).all()
 
     async def list_members(
         self, group_id: int, limit: int, after_id: int
@@ -111,7 +124,7 @@ class SqlGroupRepository:
         return await self._session.scalar(query)
 
     async def add(self, group: Group) -> Group:
-        saved: Group | None = await self._session.scalar(
+        result = await self._session.execute(
             insert(Group)
             .values(
                 name=group.name,
@@ -121,30 +134,14 @@ class SqlGroupRepository:
                 status=group.status or GroupStatus.PENDING,
                 reject_reason=group.reject_reason,
             )
-            .on_conflict_do_nothing(
-                index_elements=[Group.interest_id],
-                index_where=text("status IN ('pending', 'approved')"),
-            )
             .returning(Group)
         )
-        if saved is None:
-            raise ConflictError(
-                "group_exists_for_interest", "Для интереса уже есть активная группа"
-            )
-        return saved
+        return result.scalar_one()
 
     async def add_interests(self, group_id: int, interest_ids: Sequence[int]) -> None:
         await self._session.execute(
             insert(GroupAdditionalInterest),
             [{"group_id": group_id, "interest_id": interest_id} for interest_id in interest_ids],
-        )
-
-    async def get_active_by_interest(self, interest_id: int) -> Group | None:
-        return await self._session.scalar(
-            select(Group).where(
-                Group.interest_id == interest_id,
-                Group.status.in_([GroupStatus.PENDING, GroupStatus.APPROVED]),
-            )
         )
 
     async def latest_request(self, interest_id: int) -> Group | None:

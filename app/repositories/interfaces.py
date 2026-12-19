@@ -28,6 +28,8 @@ from app.models import (
     GroupStatus,
     Interest,
     Match,
+    Notification,
+    NotificationKind,
     Office,
     Question,
     Report,
@@ -253,6 +255,8 @@ class GroupCardDetailsView:
 
 
 class GroupRepository(Protocol):
+    async def active_member_ids(self, group_id: int) -> Sequence[int]: ...
+
     async def lock_interests(self, interest_ids: Sequence[int]) -> None: ...
     async def list_members(
         self, group_id: int, limit: int, after_id: int
@@ -275,8 +279,6 @@ class GroupRepository(Protocol):
     async def add(self, group: Group) -> Group: ...
 
     async def add_interests(self, group_id: int, interest_ids: Sequence[int]) -> None: ...
-
-    async def get_active_by_interest(self, interest_id: int) -> Group | None: ...
 
     async def latest_request(self, interest_id: int) -> Group | None: ...
 
@@ -310,3 +312,38 @@ class AvatarRepository(Protocol):
     async def add(self, user_id: int, image: bytes) -> Avatar: ...
     async def select(self, user_id: int, avatar_id: int | None) -> None: ...
     async def delete(self, user_id: int, avatar_id: int) -> bool: ...
+
+
+@dataclass(frozen=True)
+class NotificationContext:
+    notification: Notification
+    actor_name: str | None
+    group_name: str | None
+    chat_available: bool
+
+
+class NotificationRepository(Protocol):
+    async def insert(
+        self,
+        user_id: int,
+        kind: NotificationKind,
+        event_key: str,
+        *,
+        actor_id: int | None,
+        chat_id: int | None,
+        group_id: int | None,
+    ) -> Notification | None: ...
+
+    async def list_for_user(
+        self, user_id: int, limit: int, before: tuple[datetime, UUID] | None
+    ) -> Sequence[NotificationContext]: ...
+
+    async def get_for_user(
+        self, user_id: int, notification_id: UUID
+    ) -> NotificationContext | None: ...
+
+    async def count_unread(self, user_id: int) -> int: ...
+
+    async def mark_read(self, user_id: int, notification_id: UUID) -> bool | None:
+        """True если изменено, False если уже прочитано, None если недоступно."""
+        ...

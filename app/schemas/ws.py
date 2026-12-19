@@ -93,6 +93,16 @@ class ChatChangedFrame(BaseModel):
     chat_id: int
 
 
+class NotificationCreatedFrame(BaseModel):
+    type: Literal["notification_created"] = "notification_created"
+    notification_id: UUID
+
+
+class NotificationReadFrame(BaseModel):
+    type: Literal["notification_read"] = "notification_read"
+    notification_id: UUID
+
+
 class ErrorFrame(BaseModel):
     """Ошибка обработки фрейма; соединение остаётся открытым."""
 
@@ -115,6 +125,8 @@ ServerFrame = Annotated[
     | ChatCreatedFrame
     | ChatRemovedFrame
     | ChatChangedFrame
+    | NotificationCreatedFrame
+    | NotificationReadFrame
     | ErrorFrame
     | PongFrame,
     Field(discriminator="type"),

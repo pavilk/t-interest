@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.db import EventPublisher, get_event_publisher, get_outbox, get_session, session_scope
 from app.core.errors import ForbiddenError, UnauthorizedError
+from app.core.notification_deps import NotificationServiceDep as NotificationServiceDep
 from app.core.rate_limit import RateLimiter, TokenBucketLimiter
 from app.core.security import decode_session_token
 from app.models import User
@@ -187,8 +188,9 @@ def get_group_service(
     chats: ChatServiceDep,
     survey: SurveyServiceDep,
     identity: IdentityServiceDep,
+    notifications: NotificationServiceDep,
 ) -> GroupService:
-    return GroupService(groups, interests, users, chats, survey, identity)
+    return GroupService(groups, interests, users, chats, survey, identity, notifications)
 
 
 GroupServiceDep = Annotated[GroupService, Depends(get_group_service)]
@@ -229,9 +231,10 @@ def get_matching_service(
     survey: SurveyServiceDep,
     identity: IdentityServiceDep,
     chat: ChatServiceDep,
+    notifications: NotificationServiceDep,
 ) -> MatchingService:
     # chat собран на той же SessionDep: пара и личный чат коммитятся вместе
-    return MatchingService(matches, survey, identity, chat)
+    return MatchingService(matches, survey, identity, chat, notifications)
 
 
 MatchingServiceDep = Annotated[MatchingService, Depends(get_matching_service)]

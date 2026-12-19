@@ -19,7 +19,7 @@ class FakeSocket:
     async def send_text(self, text: str) -> None:
         self.sent.append(json.loads(text))
 
-    async def close(self, code: int) -> None:
+    async def close(self, code: int, reason: str = "") -> None:
         self.closed_with = code
 
 

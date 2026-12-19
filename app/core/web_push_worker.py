@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import json
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -30,15 +31,25 @@ async def deliver_one(transport: PushTransport, counters: Counter[str]) -> bool:
             await SqlPushRepository(session).finish(job_id, token)
         counters["skipped"] += 1
         return True
-    subscription, ttl = delivery
+    subscription, ttl, expires_at, kind = delivery
+    payload = json.dumps(
+        {
+            "version": 2,
+            "type": kind,
+            "event_id": str(job_id),
+            "channel_id": str(subscription.id),
+            "expires_at": expires_at.isoformat(),
+        }
+    ).encode()
     result = await transport.send(
-        subscription.endpoint, subscription.p256dh, subscription.auth, ttl
+        subscription.endpoint, subscription.p256dh, subscription.auth, ttl, payload
     )
     retry = result.status == 0 or result.status == 429 or result.status >= 500
     async with session_scope() as session:
         await SqlPushRepository(session).finish(
             job_id,
             token,
+            accepted=200 <= result.status < 300,
             expired=result.status == 410
             or (
                 result.status == 404

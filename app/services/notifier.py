@@ -5,7 +5,7 @@
 """
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from app.schemas.chat import MessageOut
@@ -43,12 +43,34 @@ class ChatChanged:
 
 
 @dataclass(frozen=True)
+class NotificationCreated:
+    user_id: int
+    notification_id: UUID
+
+
+@dataclass(frozen=True)
+class NotificationRead:
+    user_id: int
+    notification_id: UUID
+
+
+@dataclass(frozen=True)
 class SessionRevoked:
     user_id: int
     session_id: UUID | None = None
+    reason: Literal["unauthorized", "account_banned"] = "unauthorized"
 
 
-ChatEvent = MessageCreated | ReadUpdated | ChatCreated | ChatRemoved | ChatChanged | SessionRevoked
+ChatEvent = (
+    MessageCreated
+    | ReadUpdated
+    | ChatCreated
+    | ChatRemoved
+    | ChatChanged
+    | SessionRevoked
+    | NotificationCreated
+    | NotificationRead
+)
 
 
 class ChatEventSink(Protocol):

@@ -1,9 +1,10 @@
 import base64
 import binascii
+from datetime import datetime
 from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, EllipticCurvePublicKey
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, StrictBool, ValidationInfo, field_validator
 
 
 class PushKeys(BaseModel):
@@ -34,8 +35,28 @@ class PushSubscriptionIn(BaseModel):
     )
 
 
+class PushPreferences(BaseModel):
+    messages_enabled: StrictBool
+    events_enabled: StrictBool
+    show_sender: StrictBool
+
+
 class PushSubscriptionOut(BaseModel):
     id: UUID
+    channel_id: UUID
+    preview_token: str = Field(repr=False)
+    preview_expires_at: datetime
+    preferences: PushPreferences
+
+
+class PushPreviewOut(BaseModel):
+    title: str
+    body: str
+    generic_title: str = "Tinterest"
+    generic_body: str = "Новое уведомление"
+    tag: str
+    target: str
+    expires_at: datetime
 
 
 class PushConfigOut(BaseModel):

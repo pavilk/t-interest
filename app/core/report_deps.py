@@ -6,6 +6,7 @@ from app.core.deps import (
     ChatEventsDep,
     GroupRepositoryDep,
     GroupServiceDep,
+    NotificationServiceDep,
     SessionDep,
     UserRepositoryDep,
 )
@@ -19,8 +20,11 @@ def get_report_service(
     groups: GroupRepositoryDep,
     events: ChatEventsDep,
     group_service: GroupServiceDep,
+    notifications: NotificationServiceDep,
 ) -> ReportService:
-    return ReportService(SqlReportRepository(session), users, groups, events, group_service)
+    return ReportService(
+        SqlReportRepository(session), users, groups, events, group_service, notifications
+    )
 
 
 ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]

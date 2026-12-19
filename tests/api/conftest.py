@@ -21,6 +21,7 @@ from app.core.deps import (
     get_survey_repository,
     get_user_repository,
 )
+from app.core.notification_deps import get_notification_service
 from app.main import create_app
 from app.models import Office
 from tests.fakes.repositories import (
@@ -88,6 +89,7 @@ async def client(
     app.dependency_overrides[get_office_repository] = lambda: offices
     app.dependency_overrides[get_chat_repository] = lambda: chats
     app.dependency_overrides[get_session] = lambda: None
+    app.dependency_overrides[get_notification_service] = lambda: None
     app.dependency_overrides[get_chat_events] = lambda: chat_events
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_survey_repository] = lambda: surveys

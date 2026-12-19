@@ -25,11 +25,9 @@ class Group(Base):
 
     __tablename__ = "groups"
     __table_args__ = (
-        # одна активная (pending или approved) группа на основной интерес
         Index(
-            "uq_groups_active_interest",
+            "ix_groups_active_interest",
             "interest_id",
-            unique=True,
             postgresql_where=text("status IN ('pending', 'approved')"),
         ),
     )

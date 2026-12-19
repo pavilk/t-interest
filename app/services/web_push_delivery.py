@@ -11,7 +11,9 @@ class DeliveryResult:
 
 
 class PushTransport(Protocol):
-    async def send(self, endpoint: str, p256dh: str, auth: str, ttl: int) -> DeliveryResult: ...
+    async def send(
+        self, endpoint: str, p256dh: str, auth: str, ttl: int, payload: bytes
+    ) -> DeliveryResult: ...
 
 
 def retry_delay(header: str | None) -> float:

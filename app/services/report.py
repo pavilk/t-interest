@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
-from app.models import GroupStatus, Report, ReportStatus, UserRole
+from app.models import GroupStatus, NotificationKind, Report, ReportStatus, UserRole
 from app.repositories.interfaces import GroupRepository, ReportRepository, UserRepository
 from app.schemas.report import (
     BannedUserOut,
@@ -14,6 +14,7 @@ from app.schemas.report import (
 )
 from app.services.groups import GroupService
 from app.services.identity import require_moderator, require_unbanned
+from app.services.notifications import NotificationService
 from app.services.notifier import ChatEventSink, SessionRevoked
 
 
@@ -25,7 +26,9 @@ class ReportService:
         groups: GroupRepository,
         events: ChatEventSink,
         group_service: GroupService | None = None,
+        notifications: NotificationService | None = None,
     ) -> None:
+        self._notifications = notifications
         self._reports = reports
         self._users = users
         self._groups = groups
@@ -161,8 +164,14 @@ class ReportService:
                 raise ConflictError("cannot_ban_moderator", "Нельзя заблокировать модератора")
             if target.banned_at is None:
                 target.banned_at = resolved_at
+                if self._notifications is not None:
+                    await self._notifications.record(
+                        target.id,
+                        NotificationKind.ACCOUNT_BANNED,
+                        f"ban:{target.id}:{resolved_at.isoformat()}",
+                    )
                 await self._users.revoke_all_auth_sessions(target.id, resolved_at)
-                self._events.add(SessionRevoked(user_id=target.id))
+                self._events.add(SessionRevoked(user_id=target.id, reason="account_banned"))
             report.status = ReportStatus.BANNED
         else:
             report.status = ReportStatus.DISMISSED

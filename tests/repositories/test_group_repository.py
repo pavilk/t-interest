@@ -15,24 +15,24 @@ def group(interest_id: int, status: GroupStatus = GroupStatus.PENDING) -> Group:
     return Group(name="Тестовая группа", interest_id=interest_id, created_by=1, status=status)
 
 
-async def test_active_group_conflict_preserves_transaction_and_rejected_history(
+async def test_multiple_active_groups_preserve_transaction_and_rejected_history(
     pg_data: async_sessionmaker[AsyncSession],
 ) -> None:
     async with pg_data() as session:
         repo = SqlGroupRepository(session)
         rejected = await repo.add(group(11, GroupStatus.REJECTED))
         active = await repo.add(group(11))
-        assert await repo.get_active_by_interest(11) is active
         assert await repo.latest_request(11) is active
-        with pytest.raises(ConflictError) as error:
-            await repo.add(group(11, GroupStatus.APPROVED))
-        assert error.value.code == "group_exists_for_interest"
+        approved = await repo.add(group(11, GroupStatus.APPROVED))
+        assert len({rejected.id, active.id, approved.id}) == 3
+        assert await repo.latest_request(11) is approved
         assert await repo.get(rejected.id) is rejected
+        assert rejected.status == GroupStatus.REJECTED
         async with pg_data() as observer:
             assert list(await observer.scalars(select(Group))) == []
         await session.rollback()
     async with pg_data() as session:
-        assert await SqlGroupRepository(session).get_active_by_interest(11) is None
+        assert await SqlGroupRepository(session).latest_request(11) is None
 
 
 async def test_locked_get_refreshes_previously_loaded_group(

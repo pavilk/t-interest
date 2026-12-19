@@ -2,7 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends
-from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.deps import CurrentUser, SessionDep, SettingsDep, _bearer
 from app.core.errors import UnauthorizedError
@@ -29,3 +29,17 @@ def get_push_session(
 
 
 PushSessionDep = Annotated[UUID, Depends(get_push_session)]
+
+
+_preview_bearer = HTTPBearer(scheme_name="PushPreview", auto_error=False)
+
+
+def get_preview_token(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_preview_bearer)],
+) -> str:
+    if credentials is None:
+        raise UnauthorizedError("not_authenticated", "Нужна авторизация")
+    return credentials.credentials
+
+
+PreviewTokenDep = Annotated[str, Depends(get_preview_token)]

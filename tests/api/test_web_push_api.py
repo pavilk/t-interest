@@ -43,6 +43,15 @@ async def test_subscribe_enabled_disabled_and_validation(client, users, settings
             self.args = user_id, sid, data
             return subscription_id
 
+        async def issue_preview(self, sid, channel_id, digest):
+            from datetime import UTC, datetime
+            from types import SimpleNamespace
+
+            assert channel_id == subscription_id and len(digest) == 32
+            return SimpleNamespace(
+                messages_enabled=True, events_enabled=False, show_sender=False
+            ), datetime.now(UTC)
+
     subscription_id = uuid4()
     repo = Repository()
     client._transport.app.dependency_overrides[get_web_push_service] = lambda: WebPushService(
@@ -68,7 +77,13 @@ async def test_subscribe_enabled_disabled_and_validation(client, users, settings
     settings.web_push_allowed_hosts = "push.example.com"
     response = await client.post("/api/v1/me/push/subscriptions", json=data, headers=headers)
     assert response.status_code == 200
-    assert response.json() == {"id": str(subscription_id)}
+    assert response.json()["id"] == response.json()["channel_id"] == str(subscription_id)
+    assert response.json()["preview_token"]
+    assert response.json()["preferences"] == {
+        "messages_enabled": True,
+        "events_enabled": False,
+        "show_sender": False,
+    }
     assert repo.args[0] == user_id
     data["endpoint"] = "https://internal.example.com/secret"
     response = await client.post("/api/v1/me/push/subscriptions", json=data, headers=headers)

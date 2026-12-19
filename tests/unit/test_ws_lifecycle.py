@@ -33,7 +33,7 @@ class Socket:
     async def send_text(self, text):
         pass
 
-    async def close(self, code):
+    async def close(self, code, reason=""):
         self.closed_with = code
 
 
@@ -71,7 +71,7 @@ async def test_stalled_transport_releases_endpoint_and_preserves_other_connectio
                 blocked.set()
                 await asyncio.Event().wait()
 
-        async def close(self, code):
+        async def close(self, code, reason=""):
             self.closed_with = code
             self.closes += 1
             if stalled == "close" and self.closes == 1:
@@ -126,7 +126,7 @@ async def test_failed_auth_cleanup_has_bounded_close(settings):
     manager = ConnectionManager()
 
     class StalledClose(Socket):
-        async def close(self, code):
+        async def close(self, code, reason=""):
             await asyncio.Event().wait()
 
     class Units:
@@ -150,7 +150,7 @@ async def test_rejected_handshake_has_bounded_close(settings):
     manager = ConnectionManager()
 
     class StalledClose(Socket):
-        async def close(self, code):
+        async def close(self, code, reason=""):
             await asyncio.Event().wait()
 
     class Units:

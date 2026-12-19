@@ -1,7 +1,15 @@
 from collections.abc import Sequence
 
 from app.core.errors import ConflictError, DomainValidationError, ForbiddenError, NotFoundError
-from app.models import Group, GroupChange, GroupMemberRole, GroupStatus, User, UserRole
+from app.models import (
+    Group,
+    GroupChange,
+    GroupMemberRole,
+    GroupStatus,
+    NotificationKind,
+    User,
+    UserRole,
+)
 from app.repositories.interfaces import GroupRepository, InterestRepository, UserRepository
 from app.schemas.group import (
     CreateGroup,
@@ -13,6 +21,7 @@ from app.schemas.group import (
 )
 from app.services.chat import ChatService
 from app.services.identity import IdentityService, require_moderator, require_unbanned
+from app.services.notifications import NotificationService
 from app.services.survey import SurveyService
 
 
@@ -25,7 +34,9 @@ class GroupService:
         chats: ChatService,
         survey: SurveyService,
         identity: IdentityService | None = None,
+        notifications: NotificationService | None = None,
     ) -> None:
+        self._notifications = notifications
         self._groups = groups
         self._interests = interests
         self._users = users
@@ -143,10 +154,6 @@ class GroupService:
             if interest is None or not interest.is_approved:
                 raise NotFoundError("interest_not_found", "Интерес не найден")
         await self._groups.lock_interests([interest.id])
-        if await self._groups.get_active_by_interest(interest.id) is not None:
-            raise ConflictError(
-                "group_exists_for_interest", "Для интереса уже есть группа или заявка"
-            )
         group = await self._groups.add(
             Group(
                 name=data.name,
@@ -193,9 +200,19 @@ class GroupService:
             await self._groups.remove_member(group.id, user_id)
             await self._chats.remove_group_member(group.id, user_id)
         joined_at = await self._groups.reconcile_approval_members(group.id, author_id, active_ids)
-        await self._chats.create_group_chat(
+        chat_id = await self._chats.create_group_chat(
             group.id, active_ids, joined_at=joined_at, notify_existing=True
         )
+        if self._notifications is not None:
+            for recipient in active_ids:
+                if recipient != moderator_id and users[recipient].banned_at is None:
+                    await self._notifications.record(
+                        recipient,
+                        NotificationKind.CHAT_CREATED,
+                        f"group:{group.id}:created",
+                        chat_id=chat_id,
+                        group_id=group.id,
+                    )
         return await self._card(group, moderator_id)
 
     async def reject(self, group_id: int, moderator_id: int, reason: str | None) -> GroupOut:
@@ -298,11 +315,6 @@ class GroupService:
         ):
             raise NotFoundError("interest_not_found", "Интерес не найден")
         await self._groups.lock_interests([group.interest_id, ids[0]])
-        active = await self._groups.get_active_by_interest(ids[0])
-        if active is not None and active.id != group.id:
-            raise ConflictError(
-                "group_exists_for_interest", "Для интереса уже есть группа или заявка"
-            )
 
     async def submit_change(
         self, group_id: int, user_id: int, data: GroupChangeInput, image: bytes | None
@@ -427,6 +439,15 @@ class GroupService:
         if group.status != GroupStatus.APPROVED:
             raise ConflictError("group_not_approved", "Можно закрыть только одобренную группу")
         await self._groups.lock_interests([group.interest_id])
+        if self._notifications is not None:
+            for recipient in await self._groups.active_member_ids(group_id):
+                if recipient != user_id:
+                    await self._notifications.record(
+                        recipient,
+                        NotificationKind.GROUP_CLOSED,
+                        f"group:{group_id}:closed:{(group.version or 0) + 1}",
+                        group_id=group_id,
+                    )
         group.status = GroupStatus.CLOSED
         group.version = (group.version or 0) + 1
         await self._chats.group_changed(group_id, closed=True)

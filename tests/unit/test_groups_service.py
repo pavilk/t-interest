@@ -67,16 +67,6 @@ class FakeGroupRepository:
         self.items[group.id] = group
         return group
 
-    async def get_active_by_interest(self, interest_id: int) -> Group | None:
-        return next(
-            (
-                g
-                for g in self.items.values()
-                if g.interest_id == interest_id and g.status != GroupStatus.REJECTED
-            ),
-            None,
-        )
-
     async def add_interests(self, group_id: int, interest_ids: Sequence[int]) -> None:
         self.additional_interests[group_id] = list(interest_ids)
 
@@ -238,13 +228,12 @@ async def test_create_existing_interest_is_pending_without_members_or_chat(ctx: 
 
 
 @pytest.mark.parametrize("status", [GroupStatus.PENDING, GroupStatus.APPROVED])
-async def test_create_rejects_duplicate_active_group(ctx: Context, status: GroupStatus) -> None:
+async def test_create_allows_duplicate_active_group(ctx: Context, status: GroupStatus) -> None:
     group = await pending(ctx)
     group.status = status
-    with pytest.raises(ConflictError) as exc:
-        await ctx.service.create_request(2, CreateGroup(name="Дубль", interest_id=11))
-    assert exc.value.code == "group_exists_for_interest"
-    assert list(ctx.groups.items) == [group.id]
+    result = await ctx.service.create_request(2, CreateGroup(name="Дубль", interest_id=11))
+    assert result.id != group.id and result.status == GroupStatus.PENDING
+    assert list(ctx.groups.items) == [group.id, result.id]
 
 
 @pytest.mark.parametrize("interest_id", [12, 999])

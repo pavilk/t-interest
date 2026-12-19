@@ -35,15 +35,19 @@ class WebPushTransport:
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    async def send(self, endpoint: str, p256dh: str, auth: str, ttl: int) -> DeliveryResult:
+    async def send(
+        self, endpoint: str, p256dh: str, auth: str, ttl: int, payload: bytes
+    ) -> DeliveryResult:
         try:
             async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
-                return await self._send(endpoint, p256dh, auth, ttl)
+                return await self._send(endpoint, p256dh, auth, ttl, payload)
         except Exception:
             # Exceptions can contain capability URLs or keys. Never log their contents.
             return DeliveryResult(0)
 
-    async def _send(self, endpoint: str, p256dh: str, auth: str, ttl: int) -> DeliveryResult:
+    async def _send(
+        self, endpoint: str, p256dh: str, auth: str, ttl: int, payload: bytes
+    ) -> DeliveryResult:
         validate_endpoint(endpoint, self.settings.web_push_hosts)
         url = urlsplit(endpoint)
         assert url.hostname is not None
@@ -69,7 +73,7 @@ class WebPushTransport:
         )
         encoded = WebPusher(
             {"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}}
-        ).encode(b'{"type":"new_message"}')
+        ).encode(payload)
         headers = Vapid.from_string(self.settings.web_push_private_key).sign(
             {
                 "aud": f"{url.scheme}://{url.netloc}",

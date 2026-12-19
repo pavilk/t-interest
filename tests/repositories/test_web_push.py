@@ -267,7 +267,9 @@ async def test_rest_ws_factory_and_worker_end_to_end(
         transport = SimpleNamespace(send=AsyncMock(return_value=DeliveryResult(201)))
         assert await deliver_one(transport, Counter())
         transport.send.assert_awaited_once()
-        assert await session.scalar(select(func.count()).select_from(PushJob)) == 0
+        job = await session.scalar(select(PushJob))
+        assert job.completed_at is not None
+        assert not await deliver_one(transport, Counter())
         assert (await client.post("/api/v1/auth/logout", headers=recipient_auth)).status_code == 204
         assert await session.scalar(select(func.count()).select_from(PushSubscription)) == 0
 

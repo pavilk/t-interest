@@ -27,7 +27,7 @@ async def test_transport_rejects_private_dns(settings):
         new=AsyncMock(return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]),
     ):
         result = await WebPushTransport(settings).send(
-            "https://push.example.com/test", "x", "y", 60
+            "https://push.example.com/test", "x", "y", 60, b'{"type":"new_message"}'
         )
     assert result.status == 400
 
@@ -50,7 +50,7 @@ async def test_transport_deadline_includes_dns(settings, monkeypatch):
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", stalled_dns)
     async with asyncio.timeout(1):
         assert (
-            await WebPushTransport(settings).send("https://push.example.com/x", "x", "y", 60)
+            await WebPushTransport(settings).send("https://push.example.com/x", "x", "y", 60, b"{}")
         ).status == 0
     assert cancelled.is_set()
 
@@ -91,7 +91,11 @@ async def test_transport_encrypts_and_signs(settings):
         patch("aiohttp.ClientSession.post", return_value=context) as request,
     ):
         result = await WebPushTransport(settings).send(
-            "https://push.example.com/test", public, b64(b"fictional-secret"), 60
+            "https://push.example.com/test",
+            public,
+            b64(b"fictional-secret"),
+            60,
+            b'{"type":"new_message"}',
         )
     assert result.status == 201
     assert request.call_args.args[0] == "https://push.example.com/test"
@@ -142,13 +146,16 @@ async def test_worker_outcomes(status, expired, retry, monkeypatch, host):
     from app.core import web_push_worker as worker
     from app.services.web_push_delivery import DeliveryResult
 
-    job, token = uuid4(), uuid4()
+    job, token, channel = uuid4(), uuid4(), uuid4()
+    deadline = datetime.now(UTC) + timedelta(seconds=60)
     repository = SimpleNamespace(
         claim=AsyncMock(return_value=(job, token)),
         delivery=AsyncMock(
             return_value=(
-                SimpleNamespace(endpoint=f"https://{host}/x", p256dh="x", auth="y"),
+                SimpleNamespace(id=channel, endpoint=f"https://{host}/x", p256dh="x", auth="y"),
                 60,
+                deadline,
+                "new_message",
             )
         ),
         finish=AsyncMock(),
@@ -163,7 +170,17 @@ async def test_worker_outcomes(status, expired, retry, monkeypatch, host):
     transport = SimpleNamespace(send=AsyncMock(return_value=DeliveryResult(status, "30")))
     counters = Counter()
     assert await worker.deliver_one(transport, counters)
+    import json
+
+    assert json.loads(transport.send.call_args.args[4]) == {
+        "version": 2,
+        "type": "new_message",
+        "event_id": str(job),
+        "channel_id": str(channel),
+        "expires_at": deadline.isoformat(),
+    }
     args = repository.finish.call_args.kwargs
+    assert args["accepted"] is (status == 201)
     assert args["expired"] is (expired and not (status == 404 and host == "web.push.apple.com"))
     assert args["retry_seconds"] == (30 if retry else None)
     assert counters["accepted" if status == 201 else "failed"] == 1

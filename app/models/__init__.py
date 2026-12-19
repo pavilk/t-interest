@@ -13,6 +13,7 @@ from app.models.group import (
     GroupStatus,
 )
 from app.models.match import Match, MatchStatus
+from app.models.notification import Notification, NotificationKind
 from app.models.report import Report, ReportStatus
 from app.models.survey import (
     AnswerOption,
@@ -44,6 +45,8 @@ __all__ = [
     "Match",
     "MatchStatus",
     "Message",
+    "Notification",
+    "NotificationKind",
     "Office",
     "PushJob",
     "PushSubscription",

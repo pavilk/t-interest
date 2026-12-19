@@ -5,7 +5,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 
-from app.api.connections import CLOSE_UNAUTHORIZED, Connection
+from app.api.connections import CLOSE_FORBIDDEN, Connection
 from app.core import db
 from app.core.config import get_settings
 from app.core.deps import ChatUnitFactory
@@ -91,7 +91,7 @@ async def test_report_queue_and_ban_revoke_existing_sessions(pg_factory, setting
             )
             assert banned.status_code == 200, banned.text
             assert banned.json()["status"] == "banned" and banned.json()["resolved_by"] == 3
-            assert connection.close_code == CLOSE_UNAUTHORIZED
+            assert connection.close_code == CLOSE_FORBIDDEN
         finally:
             app_connections.unregister(connection)
         replay = await client.post(resolve_url, headers=headers(moderator), json={"action": "ban"})
