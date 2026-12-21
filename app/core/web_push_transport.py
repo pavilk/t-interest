@@ -86,6 +86,8 @@ class WebPushTransport:
                 "Content-Encoding": "aes128gcm",
                 "Content-Type": "application/octet-stream",
                 "TTL": str(ttl),
+                # User-visible notifications should wake sleeping mobile devices.
+                "Urgency": "high",
             }
         )
         async with ClientSession(

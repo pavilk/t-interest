@@ -100,6 +100,7 @@ async def test_transport_encrypts_and_signs(settings):
     assert result.status == 201
     assert request.call_args.args[0] == "https://push.example.com/test"
     assert request.call_args.kwargs["headers"]["Content-Encoding"] == "aes128gcm"
+    assert request.call_args.kwargs["headers"]["Urgency"] == "high"
     assert request.call_args.kwargs["headers"]["Authorization"].startswith("vapid ")
     assert b"new_message" not in request.call_args.kwargs["data"]
     assert request.call_args.kwargs["allow_redirects"] is False
